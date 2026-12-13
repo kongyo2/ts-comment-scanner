@@ -402,8 +402,9 @@ const RULES: DirectiveRule[] = [
   // that consumers can tell the next-node hints (`next`, `if`, `else`) from
   // the file and range ones. Each coverage tool reads them its own way, and
   // a comment counts when one of them reads it. Comments in this file must
-  // never open with a hint, nor spell a range hint out on any line: Vitest's
-  // v8 provider would read them here too and change this file's coverage.
+  // never open with a hint, nor spell a range hint or a hint with a count
+  // out on any line: Vitest's v8 provider would read them here too and
+  // change this file's coverage.
   //
   // ast-v8-to-istanbul (Vitest's v8 provider) cuts `/**` or `/*`, then a
   // `//`, off the comment and wants the tool, `ignore` and a mode at the
@@ -449,6 +450,18 @@ const RULES: DirectiveRule[] = [
   {
     pattern:
       /(?:(istanbul)(?:[^\S\r\n]|\r(?!\n))+ignore(?:[^\S\r\n]|\r(?!\n))+(start|stop)|([cv]8|node:coverage)(?:[^\S\r\n]|\r(?!\n))+ignore(?:[^\S\r\n]|\r(?!\n))+(start|stop)(?=\W|$))/,
+    rawText: true,
+    name: coverageName,
+  },
+  // From 1.1.0 on, ast-v8-to-istanbul finds an `ignore next` hint with a
+  // count the same way, after any other text on a line, and leaves the nodes
+  // that start on the hint's line or on one of that many lines below it out
+  // of the report (see countedHints in coverage.ts). So a hint with a count
+  // that follows other words is one to it, and so is an istanbul one, whose
+  // count no other tool reads.
+  {
+    pattern:
+      /(istanbul|[cv]8|node:coverage)(?:[^\S\r\n]|\r(?!\n))+ignore(?:[^\S\r\n]|\r(?!\n))+(next)(?:[^\S\r\n]|\r(?!\n))+\d+(?=\W|$)/,
     rawText: true,
     name: coverageName,
   },
@@ -1062,8 +1075,9 @@ export function directiveNames(kind: CommentKind, text: string, placement?: Dire
 
 /**
  * A rule's directive name, whether its match opens the comment rather than
- * following other text, and whether the rule only counts in the file's
- * first comment.
+ * following other text, whether the rule only counts in the file's first
+ * comment, and whether it also counts behind the parentheses that open the
+ * file.
  */
 interface RuleMatch {
   name: string;

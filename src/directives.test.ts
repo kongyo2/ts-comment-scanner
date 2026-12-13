@@ -1194,6 +1194,23 @@ describe("detectDirective against the current tool sources", () => {
     expect(detectDirective("line", "// prose v8 ignore startup")).toBeUndefined();
   });
 
+  it("finds the hints with a count that ast-v8-to-istanbul 1.1 reads after any text", () => {
+    expect(detectDirective("line", "// see v8 ignore next 2")).toBe("v8-ignore-next");
+    expect(detectDirective("block", "/* legacy: istanbul ignore next 3 -- why */")).toBe("istanbul-ignore-next");
+    expect(detectDirective("line", "// TODO node:coverage ignore next 1")).toBe("node:coverage-ignore");
+    expect(detectDirective("block", "/* a\n * b c8 ignore\tnext  10 */")).toBe("c8-ignore-next");
+    // Nothing has to stand in front of the tool's name, and a lone CR ends no line.
+    expect(detectDirective("line", "// env8 ignore next 2")).toBe("v8-ignore-next");
+    expect(detectDirective("block", "/* see v8 ignore\rnext 2 */")).toBe("v8-ignore-next");
+    // Without a count, or with one a word character follows, the words are prose.
+    expect(detectDirective("line", "// see v8 ignore next")).toBeUndefined();
+    expect(detectDirective("line", "// see v8 ignore next 2x")).toBeUndefined();
+    expect(detectDirective("line", "// we ignore next 3 legacy calls")).toBeUndefined();
+    // So are they across lines.
+    expect(detectDirective("block", "/* see v8 ignore next\n2 */")).toBeUndefined();
+    expect(detectDirective("block", "/* see v8 ignore\r\nnext 2 */")).toBeUndefined();
+  });
+
   it("names node:coverage ranges apart from Node's counted next-line pragma", () => {
     expect(detectDirective("block", "/* node:coverage ignore start */")).toBe("node:coverage-ignore-start");
     expect(detectDirective("line", "// node:coverage ignore stop")).toBe("node:coverage-ignore-stop");

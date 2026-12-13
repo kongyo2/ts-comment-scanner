@@ -73,6 +73,7 @@
     "@types/node": "^25.9.9",
     "@types/picomatch": "^4.0.3",
     "@vitest/coverage-v8": "^4.1.10",
+    "ast-v8-to-istanbul": "^1.1.1",
     "knip": "^6.48.0",
     "oxlint": "^1.95.0",
     "prettier": "^3.10.1",

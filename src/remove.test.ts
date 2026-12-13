@@ -1485,13 +1485,15 @@ describe("removeComments around the coverage hints Vitest's providers read", () 
     // `if` and `else` forms, and apply them to a node wherever its line is.
     const inBlock = "/* istanbul ignore if */ if (!scope) {\n  // never happens\n  return;\n}\n";
     const elseForm = "/* v8 ignore else */ if (x) {\n  // note\n  a();\n} else {\n  b();\n}\n";
-    const counted = "/* istanbul ignore next 2 */\nf();\n// gone\ng();\n";
     const trailing = "/* istanbul ignore next */ // why\n// gone\nfoo();\n";
 
     expect(removeComments(inBlock).code).toBe("/* istanbul ignore if */ if (!scope) {\n  return;\n}\n");
     expect(removeComments(elseForm).code).toBe("/* v8 ignore else */ if (x) {\n  a();\n} else {\n  b();\n}\n");
-    expect(removeComments(counted).code).toBe("/* istanbul ignore next 2 */\nf();\ng();\n");
     expect(removeComments(trailing).code).toBe("/* istanbul ignore next */ // why\nfoo();\n");
+    // With a count, ast-v8-to-istanbul 1.1 counts the lines below an istanbul hint too.
+    expect(removeComments("/* istanbul ignore next 2 */\nf();\n// gone\ng();\n").code).toBe(
+      "/* istanbul ignore next 2 */\nf();\n\ng();\n",
+    );
     // c8 and monocart count the line below an `ignore next` of theirs.
     expect(removeComments("/* v8 ignore next */ if (x) {\n  // note\n  a();\n}\n").code).toBe(
       "/* v8 ignore next */ if (x) {\n\n  a();\n}\n",

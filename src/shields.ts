@@ -1,6 +1,6 @@
 import { astGrepReach, rowStartOffsets, type AstGrepReach, type PrecedingNode } from "./astgrep.js";
 import { commentsOf, removalUnits, type Container, type RemovalUnit } from "./containers.js";
-import { hintsNextNode, monocartLines, opensRow, textHints } from "./coverage.js";
+import { countedHints, hintsNextNode, monocartLines, opensRow, textHints } from "./coverage.js";
 import { carriesAstGrepSuppression } from "./directives.js";
 import { commentsAround, deciders, opensLineWithItsRun, tiedBehind, type LineRuns } from "./formatters.js";
 import {
@@ -93,8 +93,9 @@ interface Front {
  * Only a comment-only JSX container that would join such a line keeps its
  * comments, as a line break in its place would change what the element
  * renders. To the tools that only a line feed ends a line for (oxlint,
- * Semgrep, ast-grep, c8, Node's test runner), a directive reaches rows that
- * can run over several of those lines, and their lines are shielded as well.
+ * Semgrep, ast-grep, c8, Node's test runner, ast-v8-to-istanbul), a directive
+ * reaches rows that can run over several of those lines, and their lines are
+ * shielded as well.
  *
  * Other directives are read with the comments around them, and there a
  * comment has to stay:
@@ -183,6 +184,8 @@ export function shieldDirectives(
   const processed = new Set<Comment>();
   // The hints c8 and Node find in the text, until the comment holding one is known to stay.
   let pendingHints = source.includes("ignore next") ? textHints(source) : [];
+  // The hints with a count that ast-v8-to-istanbul finds there, likewise.
+  let pendingCounts = source.includes("ignore") ? countedHints(source) : [];
   // Where a comment tsc reads a suppression from ends: tsc stops there on its
   // way up from a diagnostic, as it does at a line it cannot step over.
   const suppressions = new Map<number, Comment[]>();
@@ -463,6 +466,15 @@ export function shieldDirectives(
         });
         added = true;
       }
+      return false;
+    });
+    // ast-v8-to-istanbul leaves out the nodes that start on the row of a hint
+    // with a count, wherever on it the hint stands, or on one of the rows the
+    // hint counts below it.
+    pendingCounts = pendingCounts.filter((hint) => {
+      if (removalAt(hint.offset) !== undefined) return true;
+      const row = lineIndexAt(rowOffsets(), hint.offset);
+      shieldRows(row, row + hint.rows);
       return false;
     });
     return added;
@@ -987,9 +999,9 @@ const NEXT_TOKEN_DIRECTIVES = new Set([
 // They go by their names here: Vitest's v8 provider reads a range hint
 // spelled out on any line of this file, and would drop the rest of the file
 // from this project's coverage. So are the coverage hints no tool counts
-// lines for — the `istanbul` ones and the `if` and `else` forms, which
-// istanbul and ast-v8-to-istanbul alone read, and apply to a node wherever
-// its line is (see NEXT_TOKEN_DIRECTIVES).
+// lines for by their name — the `istanbul` ones and the `if` and `else`
+// forms, which istanbul and ast-v8-to-istanbul alone read, and apply to a
+// node wherever its line is (see NEXT_TOKEN_DIRECTIVES).
 const NEXT_LINE_DIRECTIVES = new Set([
   "@ts-ignore",
   "@ts-expect-error",
@@ -1033,10 +1045,12 @@ function isNextLineDirective(name: string): boolean {
 
 // The coverage pragmas a line count after `ignore next` applies to: c8
 // (v8-to-istanbul), Node's test-runner coverage and monocart-coverage-reports
-// count lines, each in its own way (see coverage.ts). istanbul and
-// ast-v8-to-istanbul, Vitest's providers, apply the hint to the next node
-// whatever count follows, so `istanbul ignore next 3` covers one line.
+// count lines, each in its own way (see coverage.ts). ast-v8-to-istanbul,
+// Vitest's v8 provider, counts the rows behind a hint of any tool's, an
+// istanbul one included, which it finds by searching the text (see
+// countedHints); those rows are shielded apart from the names here. The
+// istanbul provider applies a hint to the next node whatever count follows.
 // Everything else — `@ts-expect-error`, `eslint-disable-next-line` and
-// friends — covers exactly one line too, no matter what prose like "we
-// ignore next 3 legacy calls" appears in the reason text.
+// friends — covers exactly one line too, no matter what prose about the
+// calls to "ignore next" appears in the reason text.
 const COUNTED_NEXT_LINE = new Set(["c8-ignore-next", "v8-ignore-next", "node:coverage-ignore"]);

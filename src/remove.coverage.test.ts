@@ -1,14 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { ignoredByC8 } from "../test/coverage.js";
+import { callsIgnoredByVitest, ignoredByC8 } from "../test/coverage.js";
 import { removeComments } from "./remove.js";
 
-// A coverage hint that counts lines covers code by where it stands: c8 and
-// Node's test runner count rows that only a line feed ends, from hints they
-// find by searching the text, and monocart counts lines from the comments it
-// parses (see coverage.ts). The removal has to leave every tool ignoring the
-// code it ignored. For c8 the tests check that against the real converter,
-// v8-to-istanbul; for the other tools they pin outputs that were checked by
-// hand against Node 22's test runner and monocart-coverage-reports 3.2.1.
+// A coverage hint that counts lines covers code by where it stands: c8,
+// Node's test runner and Vitest's v8 provider count rows that only a line
+// feed ends, from hints they find by searching the text, and monocart counts
+// lines from the comments it parses (see coverage.ts). The removal has to
+// leave every tool ignoring the code it ignored. For c8 and Vitest the tests
+// check that against the real converters, v8-to-istanbul and
+// ast-v8-to-istanbul; for the other tools they pin outputs that were checked
+// by hand against Node 22's test runner and monocart-coverage-reports 3.2.1.
 
 /** The calls (`a()`, `b()`, ...) on the rows c8 ignores. */
 async function callsIgnoredByC8(source: string): Promise<string[]> {
@@ -58,10 +59,15 @@ describe("removeComments on the rows a coverage hint counts, against v8-to-istan
     ],
     // So does one in a string, which is no comment at all.
     ['const s = "/* c8 ignore next */"; // note\na();\n', 'const s = "/* c8 ignore next */";\na();\n'],
-    // A hint further into its row covers that row alone, and nothing below it is held.
+    // A hint further into its row covers that row alone to c8, and nothing below it is held for it.
+    [
+      "// see /* c8 ignore next */ for why\na();\n// note\nb();\nc();\n",
+      "// see /* c8 ignore next */ for why\na();\nb();\nc();\n",
+    ],
+    // With a count behind it, Vitest's v8 provider counts the rows below it all the same.
     [
       "// see /* c8 ignore next 2 */ for why\na();\n// note\nb();\nc();\n",
-      "// see /* c8 ignore next 2 */ for why\na();\nb();\nc();\n",
+      "// see /* c8 ignore next 2 */ for why\na();\n\nb();\nc();\n",
     ],
     // Below the last code there is nothing to move up, so no empty line is left.
     ["/* c8 ignore next 3 */\na();\n// note\n", "/* c8 ignore next 3 */\na();\n"],
@@ -73,6 +79,48 @@ describe("removeComments on the rows a coverage hint counts, against v8-to-istan
 
     expect(result.code).toBe(expected);
     expect(await callsIgnoredByC8(result.code)).toEqual(await callsIgnoredByC8(source));
+  });
+});
+
+describe("removeComments on the rows a hint with a count reaches, against ast-v8-to-istanbul", () => {
+  // From 1.1.0 on ast-v8-to-istanbul leaves out the nodes that start on the
+  // row of an `ignore next` hint with a count, or on one of that many rows
+  // below it, wherever on its row the hint stands.
+  it.each([
+    // The rows below the hint stay rows: emptied, one stays as an empty line.
+    ["// see v8 ignore next 3\na();\n// note\nb();\nc();\n", "// see v8 ignore next 3\na();\n\nb();\nc();\n"],
+    ["a(); // TODO c8 ignore next 2\n// note\nb();\nc();\n", "a(); // TODO c8 ignore next 2\n\nb();\nc();\n"],
+    // An istanbul hint counts them too, on top of the node it is for.
+    [
+      "/* istanbul ignore next 3 */\na();\n/* note\n   more */\nb();\nc();\n",
+      "/* istanbul ignore next 3 */\na();\n\n\nb();\nc();\n",
+    ],
+    // The row of the hint is covered as well, so no other row is joined to it.
+    [
+      "a(); /* note\n*/ b(); // see v8 ignore next 1\nc();\nd();\n",
+      "a();\n b(); // see v8 ignore next 1\nc();\nd();\n",
+    ],
+    // A hint in a string, which is no comment at all, counts its rows too.
+    ['x = "v8 ignore next 2"; // note\na();\n// note\nb();\nc();\n', 'x = "v8 ignore next 2";\na();\n\nb();\nc();\n'],
+    // Past the rows the hint counts, and below the last code, no line is held.
+    ["// see v8 ignore next 1\na();\n// note\nb();\n", "// see v8 ignore next 1\na();\nb();\n"],
+    ["// see v8 ignore next 5\na(); // note\n// note\n", "// see v8 ignore next 5\na();\n"],
+  ])("leaves Vitest's v8 provider ignoring the same code in %j", async (source, expected) => {
+    const result = removeComments(source, { javascript: true });
+
+    expect(result.code).toBe(expected);
+    expect(await callsIgnoredByVitest(result.code)).toEqual(await callsIgnoredByVitest(source));
+  });
+
+  it("holds no row for a hint whose comment goes", () => {
+    const source = "// see v8 ignore next 3\na();\n// note\nb();\n";
+
+    expect(removeComments(source, { removeDirectives: true }).code).toBe("a();\nb();\n");
+  });
+
+  it("would have the provider ignore other code were the rows not held", async () => {
+    expect(await callsIgnoredByVitest("// see v8 ignore next 2\na();\n// note\nb();\nc();\n")).toEqual(["a()"]);
+    expect(await callsIgnoredByVitest("// see v8 ignore next 2\na();\nb();\nc();\n")).toEqual(["a()", "b()"]);
   });
 });
 
@@ -159,9 +207,10 @@ describe("removeComments on the lines monocart counts", () => {
   });
 
   it("reads no count from a hint spelled for another tool", () => {
-    const source = "/* istanbul ignore next 3 */\na();\n// note\nb();\nc();\n";
+    // Nor does any other tool from an istanbul hint without one.
+    const source = "/* istanbul ignore next */\na();\n// note\nb();\nc();\n";
 
-    expect(removeComments(source).code).toBe("/* istanbul ignore next 3 */\na();\nb();\nc();\n");
+    expect(removeComments(source).code).toBe("/* istanbul ignore next */\na();\nb();\nc();\n");
   });
 });
 
