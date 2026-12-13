@@ -452,29 +452,25 @@ function castsForBiome(text: string): boolean {
  * goes on from, so that Biome keeps them (`optional_chain_needs_parens` in
  * its syntax_rewriter.rs): without them `(a?.b).c` would short-circuit as
  * `a?.b.c` does. The chain may end in non-null assertions, and what goes on
- * from it — a member access or a call without a `?.` of its own, a `new`, a
- * tagged template — may stand behind further parentheses, non-null
- * assertions and type arguments.
+ * from it — a member access or a call without a `?.` of its own, a tagged
+ * template — may stand behind further parentheses, non-null assertions and
+ * type arguments. Asked of the parentheses that open the file alone, which
+ * only more of them precede: they hold what is accessed, called or tagged,
+ * never an argument, and no `new` stands in front of them.
  */
 function continuesOptionalChain(parentheses: ts.ParenthesizedExpression): boolean {
   if (!isOptionalChainThroughNonNull(parentheses.expression)) return false;
-  let element: ts.Node = parentheses;
-  let parent = element.parent;
+  let parent = parentheses.parent;
   while (
     ts.isNonNullExpression(parent) ||
     ts.isExpressionWithTypeArguments(parent) ||
     ts.isParenthesizedExpression(parent)
   ) {
-    element = parent;
     parent = parent.parent;
   }
-  if (ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent) || ts.isCallExpression(parent)) {
-    return parent.questionDotToken === undefined && parent.expression === element;
-  }
-  return (
-    (ts.isNewExpression(parent) && parent.expression === element) ||
-    (ts.isTaggedTemplateExpression(parent) && parent.tag === element)
-  );
+  return ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent) || ts.isCallExpression(parent)
+    ? parent.questionDotToken === undefined
+    : ts.isTaggedTemplateExpression(parent);
 }
 
 /** Whether the expression is an optional chain, one that non-null assertions end or interrupt included. */
