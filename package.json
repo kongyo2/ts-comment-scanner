@@ -74,9 +74,9 @@
     "@types/picomatch": "^4.0.3",
     "@vitest/coverage-v8": "^4.1.10",
     "ast-v8-to-istanbul": "^1.1.1",
-    "knip": "^6.48.0",
-    "oxlint": "^1.95.0",
-    "prettier": "^3.10.1",
+    "knip": "^6.55.0",
+    "oxlint": "^1.97.0",
+    "prettier": "^3.10.2",
     "v8-to-istanbul": "^9.3.0",
     "vitest": "^4.1.9"
   }
