@@ -32,6 +32,14 @@ export interface JsxContainer extends Range {
    * for the node a `{/* prettier-ignore *​/}` applies to), if any.
    */
   next: JsxContainer | undefined;
+  /**
+   * The stretch of siblings the container stands in that dprint looks back
+   * over, from the child behind it, for a `dprint-ignore` comment: containers
+   * without an expression, and text of nothing but spaces, tabs and line
+   * breaks (`get_comments_for_jsx_children` in its TypeScript plugin). The
+   * containers of one stretch share the number.
+   */
+  chain: number;
 }
 
 export interface JsxLayout {
@@ -65,6 +73,7 @@ export function jsxLayout(
   const containers: JsxContainer[] = [];
   const openingTagEnds = new Set<number>();
   const closingTagStarts = new Set<number>();
+  let chains = 0;
 
   for (const parent of parents) {
     const [opening, closing] = ts.isJsxElement(parent)
@@ -75,12 +84,18 @@ export function jsxLayout(
 
     const children = parent.children;
     const own = children.map((child) => commentOnlyContainer(source, sourceFile, child, comments));
+    chains += 1;
     for (const [index, container] of own.entries()) {
-      if (container === undefined) continue;
+      if (container === undefined) {
+        // Anything dprint does not look back over ends the stretch.
+        if (!isDprintBlank(children[index] as ts.JsxChild)) chains += 1;
+        continue;
+      }
       container.suspect = rendersText(children[index - 1]) || rendersText(children[index + 1]);
       let next = index + 1;
       while (isPrettierBlank(children[next])) next += 1;
       container.next = own[next];
+      container.chain = chains;
     }
 
     let parts: RenderedPart[] = [];
@@ -151,7 +166,7 @@ function commentOnlyContainer(
   }
   uncommented += source.slice(cursor, end - 1);
   return inside.length > 0 && isBlank(uncommented)
-    ? { start, end, segment: -1, suspect: false, next: undefined }
+    ? { start, end, segment: -1, suspect: false, next: undefined, chain: -1 }
     : undefined;
 }
 
@@ -167,6 +182,17 @@ function rendersText(child: ts.JsxChild | undefined): boolean {
 /** Text prettier steps over looking for an ignore comment's target: its JSX whitespace with a line feed. */
 function isPrettierBlank(child: ts.JsxChild | undefined): boolean {
   return child !== undefined && ts.isJsxText(child) && /^[ \t\r\n]*$/.test(child.text) && child.text.includes("\n");
+}
+
+/**
+ * A child dprint looks back over for an ignore comment that is no
+ * comment-only container: an empty one, or text of nothing but its JSX
+ * whitespace.
+ */
+function isDprintBlank(child: ts.JsxChild): boolean {
+  return ts.isJsxText(child)
+    ? /^[ \t\n\r]*$/.test(child.text)
+    : ts.isJsxExpression(child) && child.expression === undefined && child.dotDotDotToken === undefined;
 }
 
 type RenderedPart = { text: string } | { literal: string };

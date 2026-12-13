@@ -220,3 +220,53 @@ describe("removeComments keeps JSX containers that directives reach", () => {
     );
   });
 });
+
+// Among JSX children, dprint leaves the child behind a container holding its
+// pragma as written, and looks back for the pragma over the containers
+// without an expression and the text of nothing but spaces, tabs and line
+// breaks (`get_comments_for_jsx_children` in its TypeScript plugin). Checked
+// against the plugin's 0.101.0 and 0.104.2: over 30,000 generated sources,
+// 1.24.0's removal changed what either leaves as written in 6, each with a
+// `{" "}` between the pragma and its child, and this one in none.
+describe("removeComments between a dprint-ignore and the JSX child it is for", () => {
+  it("keeps the braces of a container that would otherwise leave a string in between", () => {
+    expect(strip("x = <>{/* dprint-ignore */} {/* note */} {b( 1,2 )}</>;\n").code).toBe(
+      "x = <>{/* dprint-ignore */} {} {b( 1,2 )}</>;\n",
+    );
+    expect(strip("x = <>{/* deno-fmt-ignore */} {/* one */} {/* two */} {b( 1,2 )}</>;\n").code).toBe(
+      "x = <>{/* deno-fmt-ignore */} {} {} {b( 1,2 )}</>;\n",
+    );
+    // An empty container is one dprint looks back over as well.
+    expect(strip("x = <>{/* dprint-ignore */} {} {/* note */} {b( 1,2 )}</>;\n").code).toBe(
+      "x = <>{/* dprint-ignore */} {} {} {b( 1,2 )}</>;\n",
+    );
+  });
+
+  it("drops a container in front of the pragma, and one that no text stands next to", () => {
+    expect(strip("x = <>{/* note */}{/* dprint-ignore */} {b( 1,2 )}</>;\n").code).toBe(
+      "x = <>{/* dprint-ignore */} {b( 1,2 )}</>;\n",
+    );
+    expect(strip("x = <>{/* dprint-ignore */}<i />{/* note */}{b( 1,2 )}</>;\n").code).toBe(
+      "x = <>{/* dprint-ignore */}<i />{b( 1,2 )}</>;\n",
+    );
+  });
+
+  it("leaves a string behind the child the pragma is for, and behind a pragma another formatter reads", () => {
+    expect(strip("x = <>{/* dprint-ignore */} {c} {/* note */} {b( 1,2 )}</>;\n").code).toBe(
+      'x = <>{/* dprint-ignore */} {c}{" "} {b( 1,2 )}</>;\n',
+    );
+    expect(strip("x = <>{/* dprint-ignore */} <i /> {/* note */} {b( 1,2 )}</>;\n").code).toBe(
+      'x = <>{/* dprint-ignore */} <i />{" "} {b( 1,2 )}</>;\n',
+    );
+    expect(strip("x = <>{/* prettier-ignore */} {/* note */} {b( 1,2 )}</>;\n").code).toBe(
+      'x = <>{/* prettier-ignore */}{" "} {b( 1,2 )}</>;\n',
+    );
+  });
+
+  it("leaves one where the pragma goes as well", () => {
+    expect(
+      removeComments("x = <>{/* dprint-ignore */} {/* note */} {b( 1,2 )}</>;\n", { jsx: true, removeDirectives: true })
+        .code,
+    ).toBe('x = <>{" "} {b( 1,2 )}</>;\n');
+  });
+});

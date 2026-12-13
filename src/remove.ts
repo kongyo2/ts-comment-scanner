@@ -116,6 +116,7 @@ export function removeComments(source: string, options: RemoveOptions = {}): Rem
   for (const container of containers) {
     for (const comment of container.comments) containerOf.set(comment, container);
   }
+  keepDprintReach(containers, new Set([...kept, ...skipped]), analysis.directives);
   const context: ShieldContext = {
     comments,
     containerOf,
@@ -222,6 +223,33 @@ export function removeComments(source: string, options: RemoveOptions = {}): Rem
     kept.push(blocker);
     kept.sort(byStart);
     tidyBlankLines = true;
+  }
+}
+
+// The node pragmas dprint and `deno fmt` read (see their rule in directives.ts).
+const DPRINT_IGNORES: ReadonlySet<string> = new Set(["dprint-ignore", "deno-fmt-ignore"]);
+
+/**
+ * Keeps `{" "}` out of the stretch a `dprint-ignore` that stays is read
+ * across. Among JSX children, dprint leaves the child behind a container
+ * holding the pragma as written, past the containers without an expression
+ * and the blank text between the two (see JsxContainer.chain). A container
+ * holding a string would end that stretch, and the child would be formatted,
+ * so a comment-only container behind the pragma goes braces and all, or
+ * keeps its braces where that would change what the element renders.
+ */
+function keepDprintReach(
+  containers: readonly Container[],
+  staying: ReadonlySet<Comment>,
+  directives: ReadonlyMap<Comment, readonly string[]>,
+): void {
+  let reached: number | undefined;
+  for (const container of containers) {
+    if (container.chain === reached) container.spaceRange = undefined;
+    const ignores = container.comments.some(
+      (comment) => staying.has(comment) && directives.get(comment)?.some((name) => DPRINT_IGNORES.has(name)) === true,
+    );
+    if (ignores) reached = container.chain;
   }
 }
 
