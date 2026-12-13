@@ -519,6 +519,52 @@
           <div class="guard">
             <div class="danger">
               <span class="ja"
+                ><code>for…of</code> の頭や既定値の手前で <code>oxfmt-ignore</code> の前にあるコメントを消すと、oxfmt
+                が抑制を文や要素の外へ出して印字し、式を整形してしまう</span
+              >
+              <span class="en"
+                >deleting the comment in front of an <code>oxfmt-ignore</code> in the head of a <code>for…of</code> or
+                in front of a default value lets oxfmt print the suppression outside the statement or the element, and
+                format the expression</span
+              >
+            </div>
+            <div class="fix">
+              <span class="ja"
+                >oxfmt が外へ出すコメントの並びを止めているコメントを残す。dprint が
+                <code>dprint-ignore</code> をユニオン型の最初のメンバーだけに付けるようにしているコメントも残す</span
+              >
+              <span class="en"
+                >the comment that ends what oxfmt takes out stays, and so does the one that makes dprint give a
+                <code>dprint-ignore</code> to the first member of a union type alone</span
+              >
+            </div>
+          </div>
+          <div class="guard">
+            <div class="danger">
+              <span class="ja"
+                >Vitest の v8 プロバイダーは
+                <code>v8 ignore next 3</code> を行の文字列から探す。コメントの途中や文字列の中のヒントも、その下の 3
+                行を計測から外す</span
+              >
+              <span class="en"
+                >Vitest's v8 provider searches the text of each line for <code>v8 ignore next 3</code>: a hint in the
+                middle of a comment, or inside a string, takes the three lines below it out of the report too</span
+              >
+            </div>
+            <div class="fix">
+              <span class="ja"
+                >そのコメントはディレクティブとして保持し、ヒントが数える範囲のコメント行は空行として残す(ast-v8-to-istanbul
+                1.1 の読み方)</span
+              >
+              <span class="en"
+                >such a comment is kept as a directive, and a comment line among the lines the hint counts stays, empty
+                — the reading of ast-v8-to-istanbul 1.1</span
+              >
+            </div>
+          </div>
+          <div class="guard">
+            <div class="danger">
+              <span class="ja"
                 ><code>.js</code> の <code>/** @type {…} */</code> や <code>@typedef</code> を消すと、tsc
                 の型チェック(<code>checkJs</code>)の結果が変わる</span
               >
@@ -571,11 +617,11 @@
         </div>
         <p class="proof-line">
           <span class="ja"
-            >// この挙動は <strong>1491 本のテスト</strong>と <strong>100% カバレッジ</strong>(statements / branches /
+            >// この挙動は <strong>1653 本のテスト</strong>と <strong>100% カバレッジ</strong>(statements / branches /
             functions / lines)で固定しています</span
           >
           <span class="en"
-            >// pinned by <strong>1491 tests</strong> at <strong>100% coverage</strong> — statements, branches,
+            >// pinned by <strong>1653 tests</strong> at <strong>100% coverage</strong> — statements, branches,
             functions and lines</span
           >
         </p>
