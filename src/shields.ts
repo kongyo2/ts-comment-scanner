@@ -15,6 +15,7 @@ import {
   touchesLineEdge,
 } from "./lines.js";
 import { byStart, firstIndexAtOrAfter, rangeAt, rangesWithin, type Range } from "./ranges.js";
+import type { HoistSite } from "./scanner.js";
 import type { Comment } from "./types.js";
 
 /** What the shields read of a source besides its text. */
@@ -40,7 +41,7 @@ export interface ShieldContext {
   /** The stretch behind a comment across which Biome holds it back (see SourceAnalysis). */
   heldBack: (comment: Comment) => Range;
   /** The place a comment stands in where oxfmt takes comments out of the code (see SourceAnalysis). */
-  hoistSite: (comment: Comment) => { start: number; leftEnd?: number } | undefined;
+  hoistSite: (comment: Comment) => HoistSite | undefined;
   /** Where the switch statements reading a `no default` comment from the comment's place end (see SourceAnalysis). */
   switchEnds: (comment: Comment) => number[];
 }
