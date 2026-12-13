@@ -130,6 +130,8 @@ function emptyCaseGaps(source: string, sourceFile: ts.SourceFile, caseBlock: ts.
   });
 }
 
+const BYTE_ORDER_MARK = 0xfeff;
+
 export function analyzeSource(source: string, options: ScanOptions = {}): SourceAnalysis {
   const javascript = options.javascript === true;
   // tsc reads JavaScript with JSX whatever the extension, and takes
@@ -232,6 +234,13 @@ export function analyzeSource(source: string, options: ScanOptions = {}): Source
   const firstCommentPos = sorted.length > 0 ? (sorted[0] as ts.CommentRange).pos : -1;
   const bunMarkerPos = bunMarkerOffset(source);
   const emptyFile = holdsNoCode(sourceFile);
+  // Only a file whose first character is a parenthesis, comments aside, has
+  // a place past dropped ones: a shebang or a byte-order mark is the file's
+  // first token to Biome, which no comment behind it leads.
+  const pastParensEnd =
+    source[firstTokenStart] === "(" && shebangEnd === 0 && source.charCodeAt(0) !== BYTE_ORDER_MARK
+      ? startPastDroppedParens(source, sourceFile, tokens, sorted)
+      : firstTokenStart;
   // The token after a comment, past any further comments: no token overlaps
   // a comment, so it is the first one ending at or past the comment's end
   // (the end-of-file token ends at the text's end). Token ends never
@@ -250,6 +259,7 @@ export function analyzeSource(source: string, options: ScanOptions = {}): Source
       header: range.pos < firstTokenStart,
       firstComment: firstComment && /^\s*$/.test(source.slice(shebangEnd, range.pos)),
       fileStart: range.pos === bunMarkerPos,
+      pastOpeningParens: range.pos < pastParensEnd,
       // A comment opening the first row has only whitespace in front of it,
       // so only the first comment needs the check.
       fileWide: firstComment && isFileWidePosition(source, range.pos, range.end),
@@ -340,6 +350,101 @@ export function analyzeSource(source: string, options: ScanOptions = {}): Source
     heldBack: perGap((comment) => stretchHeldBack(sourceFile, tokens, comment)),
     switchEnds: (comment) => switchEndsAround(sourceFile, tokenAfter(comment.end), comment),
   };
+}
+
+/**
+ * Where the first token starts that Biome's formatter prints of a file that
+ * opens with a parenthesis. The formatter drops the parentheses around an
+ * expression before it reads the comments (`visit_parenthesized` in
+ * biome_js_formatter's syntax_rewriter.rs), so the comments behind the ones
+ * that open the file lead its first token, like those of the header, and a
+ * `biome-ignore-all format` among them leaves the whole file as written.
+ * Where a shebang or a byte-order mark opens the file, that is its first
+ * token, and no comment leads it. Biome keeps the parentheses that a JSDoc
+ * type cast stands in front of, and those around an optional chain that the
+ * code behind them goes on from (see continuesOptionalChain).
+ */
+function startPastDroppedParens(
+  source: string,
+  sourceFile: ts.SourceFile,
+  tokens: readonly ts.Node[],
+  comments: readonly ts.CommentRange[],
+): number {
+  let next = 0;
+  // The end-of-file token, which is no parenthesis, ends the walk at the latest.
+  for (let index = 0; ; index += 1) {
+    const token = tokens[index] as ts.Node;
+    const start = token.getStart(sourceFile);
+    // The comments between the token before this one and it.
+    let cast = false;
+    for (; (comments[next]?.end ?? Infinity) <= start; next += 1) {
+      const { pos, end } = comments[next] as ts.CommentRange;
+      cast ||= castsForBiome(source.slice(pos, end));
+    }
+    const dropped =
+      token.kind === ts.SyntaxKind.OpenParenToken &&
+      ts.isParenthesizedExpression(token.parent) &&
+      !cast &&
+      !continuesOptionalChain(token.parent);
+    if (!dropped) return start;
+  }
+}
+
+/**
+ * Whether the comment is a type cast to Biome (`is_type_comment` in
+ * biome_js_formatter's comments.rs): a `/**` comment one of whose words is
+ * `@type` or `@satisfies`, alone or with the `{` of a type right behind it.
+ */
+function castsForBiome(text: string): boolean {
+  return (
+    text.startsWith("/**") &&
+    text
+      .replace(/^(?:\/\*\*)+/, "")
+      .replace(/(?:\*\/)+$/, "")
+      .split(/\s+/)
+      .some((word) => /^@(?:type|satisfies)(?:\{|$)/.test(word))
+  );
+}
+
+/**
+ * Whether the parentheses hold an optional chain that the code around them
+ * goes on from, so that Biome keeps them (`optional_chain_needs_parens` in
+ * its syntax_rewriter.rs): without them `(a?.b).c` would short-circuit as
+ * `a?.b.c` does. The chain may end in non-null assertions, and what goes on
+ * from it — a member access or a call without a `?.` of its own, a `new`, a
+ * tagged template — may stand behind further parentheses, non-null
+ * assertions and type arguments.
+ */
+function continuesOptionalChain(parentheses: ts.ParenthesizedExpression): boolean {
+  if (!isOptionalChainThroughNonNull(parentheses.expression)) return false;
+  let element: ts.Node = parentheses;
+  let parent = element.parent;
+  while (
+    ts.isNonNullExpression(parent) ||
+    ts.isExpressionWithTypeArguments(parent) ||
+    ts.isParenthesizedExpression(parent)
+  ) {
+    element = parent;
+    parent = parent.parent;
+  }
+  if (ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent) || ts.isCallExpression(parent)) {
+    return parent.questionDotToken === undefined && parent.expression === element;
+  }
+  return (
+    (ts.isNewExpression(parent) && parent.expression === element) ||
+    (ts.isTaggedTemplateExpression(parent) && parent.tag === element)
+  );
+}
+
+/** Whether the expression is an optional chain, one that non-null assertions end or interrupt included. */
+function isOptionalChainThroughNonNull(expression: ts.Expression): boolean {
+  for (let node = expression; ; node = node.expression) {
+    if (ts.isNonNullExpression(node)) continue;
+    if (!ts.isPropertyAccessExpression(node) && !ts.isElementAccessExpression(node) && !ts.isCallExpression(node)) {
+      return false;
+    }
+    if (node.questionDotToken !== undefined) return true;
+  }
 }
 
 /** Whether the token is the `<` that getChildren makes of the `</` opening a JSX closing tag. */

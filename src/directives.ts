@@ -61,6 +61,13 @@ interface DirectiveRule {
    * belongs to the rule rather than to the name.
    */
   firstCommentOnly?: boolean;
+  /**
+   * The match also counts behind the parentheses that open the file, where a
+   * formatter that drops them before it reads the comments finds the file's
+   * leading ones (see DirectivePlacement.pastOpeningParens), for a pragma
+   * that counts nowhere else below the header.
+   */
+  pastOpeningParens?: boolean;
 }
 
 // stylelint's configuration commands, compared verbatim (as in its
@@ -80,6 +87,41 @@ const STYLELINT_COMMANDS: ReadonlySet<string> = new Set(["-disable", "-disable-l
 function stylelintDirective(token: string): string | undefined {
   const command = token.replace(STYLELINT_MARKER, "");
   return STYLELINT_COMMANDS.has(command) ? `${STYLELINT_MARKER}${command}` : undefined;
+}
+
+// The whitespace Rust's `trim_start` takes off a text: JavaScript's, and the next-line character.
+const LEADING_BLANKS = /^[\s\u0085]+/;
+
+/**
+ * Whether Biome reads what follows the keyword on a suppression line as
+ * naming the `format` category (`parse_suppression_line` in its
+ * biome_suppression crate): categories that whitespace holds apart, each
+ * with a value in parentheses behind it or without one, up to a colon, and a
+ * reason behind the colon. Without the colon or the reason the line is no
+ * suppression, and neither is one whose categories a whitespace character
+ * outside ASCII holds apart: Biome 2.6.10 on rejects it, and the releases
+ * before fail on it.
+ */
+function namesFormatCategory(categories: string): boolean {
+  let format = false;
+  let line = categories.replace(LEADING_BLANKS, "");
+  for (;;) {
+    const separator = line.search(/[:(\s\u0085]/);
+    if (separator === -1) return false;
+    const mark = line[separator] as string;
+    format ||= line.slice(0, separator) === "format";
+    let rest = line.slice(separator + 1);
+    if (mark === ":") return format && rest.replace(LEADING_BLANKS, "") !== "";
+    if (mark === "(") {
+      // A value needs a category in front of it, and its closing parenthesis.
+      const close = rest.indexOf(")");
+      if (separator === 0 || close === -1) return false;
+      rest = rest.slice(close + 1);
+    } else if (mark > "\x7f") {
+      return false;
+    }
+    line = rest.replace(LEADING_BLANKS, "");
+  }
 }
 
 // The comment texts dprint's TypeScript plugin takes for its node pragma: its
@@ -229,6 +271,19 @@ const RULES: DirectiveRule[] = [
     pattern: /^biome-ignore(-all|-start|-end)?/,
     name: (match) => `biome-ignore${match[1] ?? ""}`,
     anyLine: true,
+  },
+  // Biome's formatter drops the parentheses around an expression before it
+  // reads the comments (`visit_parenthesized` in its syntax_rewriter.rs). So
+  // behind the parentheses that open the file, a `biome-ignore-all` naming
+  // the `format` category leads the file's first token to it, and the whole
+  // file is left as written — where the linter, which reads the tree as it
+  // is written, rejects the same comment as misplaced. Checked against Biome
+  // 2.6.9 and 2.6.11.
+  {
+    pattern: /^biome-ignore-all/,
+    name: (match) => (namesFormatCategory(match.input.slice(match[0].length)) ? "biome-ignore-all" : undefined),
+    anyLine: true,
+    pastOpeningParens: true,
   },
   // Rome (Biome's predecessor) used the same line-by-line parser: a
   // case-insensitive keyword with `-` or `_`, then categories (`lint`,
@@ -750,6 +805,14 @@ export interface DirectivePlacement {
    */
   fileStart: boolean;
   /**
+   * The comment starts behind nothing but the parentheses that open the file
+   * and that Biome's formatter drops before it reads the comments: in front
+   * of the first token of the file as that formatter prints it, where it
+   * reads a file-wide suppression (see startPastDroppedParens). Left out, the
+   * comment is assumed not to.
+   */
+  pastOpeningParens?: boolean;
+  /**
    * The comment sits where ast-grep's suppression comment applies to the
    * whole file: it opens tree-sitter's first row (nothing but whitespace
    * before it) and whatever follows it starts two or more rows further down,
@@ -1006,10 +1069,12 @@ interface RuleMatch {
   name: string;
   opening: boolean;
   firstCommentOnly: boolean;
+  pastOpeningParens: boolean;
 }
 
 function isMatchActiveAt(match: RuleMatch, placement: DirectivePlacement): boolean {
-  return isActiveAt(match.name, placement) && (!match.firstCommentOnly || placement.firstComment);
+  const active = isActiveAt(match.name, placement) || (match.pastOpeningParens && placement.pastOpeningParens === true);
+  return active && (!match.firstCommentOnly || placement.firstComment);
 }
 
 function* ruleMatches(kind: CommentKind, text: string): Generator<RuleMatch> {
@@ -1047,8 +1112,11 @@ function* ruleMatches(kind: CommentKind, text: string): Generator<RuleMatch> {
       const name =
         typeof rule.name === "string" ? rule.name : typeof rule.name === "function" ? rule.name(match) : match[0];
       if (name === undefined) continue;
-      const firstCommentOnly = rule.firstCommentOnly === true;
-      for (const each of typeof name === "string" ? [name] : name) yield { name: each, opening, firstCommentOnly };
+      const gates = {
+        firstCommentOnly: rule.firstCommentOnly === true,
+        pastOpeningParens: rule.pastOpeningParens === true,
+      };
+      for (const each of typeof name === "string" ? [name] : name) yield { name: each, opening, ...gates };
     }
   }
 }

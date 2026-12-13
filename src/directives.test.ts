@@ -1083,6 +1083,51 @@ describe("detectDirective against the current tool sources", () => {
     expect(detectDirective("line", "// mention of biome-ignore")).toBeUndefined();
   });
 
+  describe("behind the parentheses that open the file, where Biome's formatter reads a file-wide suppression", () => {
+    const pastParens = { header: false, firstComment: true, fileStart: false, pastOpeningParens: true };
+
+    it.each([
+      "// biome-ignore-all format: generated",
+      "/* biome-ignore-all format: generated */",
+      "/**\n * biome-ignore-all format: generated\n */",
+      "/* note\n biome-ignore-all format: generated */",
+      "// biome-ignore-all lint format: generated",
+      "// biome-ignore-all format lint/suspicious/noDebugger: generated",
+      "// biome-ignore-all lint(a b) format(c): generated",
+      "// biome-ignore-all format(a:b): generated",
+      "// biome-ignore-allformat:generated",
+      "// biome-ignore-all\tlint\tformat : generated",
+    ])("names %j, which names the format category", (comment) => {
+      expect(detectDirective(comment.startsWith("//") ? "line" : "block", comment, pastParens)).toBe(
+        "biome-ignore-all",
+      );
+    });
+
+    it.each([
+      // The linter rejects a file-wide suppression there, and reads the tree as written.
+      "// biome-ignore-all lint: generated",
+      "// biome-ignore-all lint/suspicious/noDebugger: generated",
+      // No suppression to Biome: no colon, no reason, no category of that name.
+      "// biome-ignore-all format",
+      "// biome-ignore-all format:",
+      "// biome-ignore-all format: \u0085",
+      "// biome-ignore-all formats: generated",
+      "// biome-ignore-all: format",
+      // A value needs a category in front of it, and a closing parenthesis.
+      "// biome-ignore-all (a) format: generated",
+      "// biome-ignore-all format(a: generated",
+      // No release takes a whitespace character outside ASCII for a separator.
+      "// biome-ignore-all lint\u00a0format: generated",
+      "// biome-ignore-all format\u0085: generated",
+    ])("leaves %j an ordinary comment", (comment) => {
+      expect(detectDirective("line", comment, pastParens)).toBeUndefined();
+    });
+
+    it("names a suppression of one node wherever it stands", () => {
+      expect(detectDirective("line", "// biome-ignore format: aligned", pastParens)).toBe("biome-ignore");
+    });
+  });
+
   it("accepts Rome's category paths", () => {
     expect(detectDirective("line", "// rome-ignore lint/suspicious/noDebugger: reason")).toBe("rome-ignore");
     expect(detectDirective("line", "// rome-ignore lint/correctness format: reason")).toBe("rome-ignore");

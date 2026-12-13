@@ -235,6 +235,84 @@ describe("scanComments", () => {
     expect(late[0]?.directive).toBeUndefined();
   });
 
+  describe("behind the parentheses that open the file", () => {
+    // Biome's formatter drops the parentheses around an expression before it
+    // reads the comments, so a `biome-ignore-all format` behind the ones that
+    // open the file leaves the whole file as written. Checked against Biome
+    // 2.6.9 and 2.6.11, over every combination of the layouts below.
+    const marker = "/* biome-ignore-all format: generated */";
+    const directiveOf = (source: string): string | undefined =>
+      scanComments(source).find((comment) => comment.text === marker)?.directive;
+
+    it.each([
+      `( ${marker} a( 1,2 ) );\nb( 3,4 );\n`,
+      `(( ${marker} a( 1,2 ) ));\nb( 3,4 );\n`,
+      `( /* note */ ( // note\n ${marker} a( 1,2 ) ) );\nb( 3,4 );\n`,
+      `/* note */ ( ${marker} a( 1,2 ) ).c;\nb( 3,4 );\n`,
+      `( ${marker} a ) = b( 3,4 );\n`,
+      `( ${marker} { a : 1 } );\nb( 3,4 );\n`,
+      // A comment that is no JSDoc type cast in front of the parenthesis changes nothing.
+      `/* @type {T} */ ( ${marker} a( 1,2 ) );\nb( 3,4 );\n`,
+      `/** @typedef {T} U */ ( ${marker} a( 1,2 ) );\nb( 3,4 );\n`,
+      // Nor do parentheses around an optional chain that nothing goes on from.
+      `( ${marker} a?.b );\nb( 3,4 );\n`,
+      `( ${marker} a?.b ) + 1;\nb( 3,4 );\n`,
+      `( ${marker} a?.b ) ?. c;\nb( 3,4 );\n`,
+      `( ${marker} a?.b )?.( 1 );\nb( 3,4 );\n`,
+      `( ${marker} a?.b as T ).c;\nb( 3,4 );\n`,
+      `( ( ${marker} a?.b ) + 1 ).c;\nb( 3,4 );\n`,
+      `( ${marker} a.b ).c;\nb( 3,4 );\n`,
+      `( ${marker} a!.b ).c;\nb( 3,4 );\n`,
+      `( ${marker} a?.b )!;\nb( 3,4 );\n`,
+    ])("names the file-wide suppression of %j", (source) => {
+      expect(directiveOf(source)).toBe("biome-ignore-all");
+    });
+
+    it.each([
+      // Past the first token that stays.
+      `( a( 1,2 ) ${marker} );\nb( 3,4 );\n`,
+      `a( 1,2 );\n( ${marker} c );\nb( 3,4 );\n`,
+      `!( ${marker} a( 1,2 ) );\nb( 3,4 );\n`,
+      // The parentheses of an arrow function's parameters stay.
+      `( ${marker} a ) => 1;\nb( 3,4 );\n`,
+      // A shebang or a byte-order mark is the file's first token to Biome.
+      `#!/usr/bin/env node\n( ${marker} a( 1,2 ) );\nb( 3,4 );\n`,
+      `\uFEFF( ${marker} a( 1,2 ) );\nb( 3,4 );\n`,
+      // Biome keeps the parentheses behind a JSDoc type cast.
+      `/** @type {T} */ ( ${marker} a( 1,2 ) );\nb( 3,4 );\n`,
+      `/**@satisfies{T}*/( ${marker} a( 1,2 ) );\nb( 3,4 );\n`,
+      `/** note\n * @type\n */ ( ${marker} a( 1,2 ) );\nb( 3,4 );\n`,
+      `( /** @type {T} */ ( ${marker} a( 1,2 ) ) );\nb( 3,4 );\n`,
+      // And those around an optional chain that the code behind them goes on from.
+      `( ${marker} a?.b ).c;\nb( 3,4 );\n`,
+      `( ${marker} a?.b )[ 0 ];\nb( 3,4 );\n`,
+      `( ${marker} a?.b )( 1 );\nb( 3,4 );\n`,
+      `( ${marker} a?.b )\`t\`;\nb( 3,4 );\n`,
+      `( ${marker} a?.b )<T>( 1 );\nb( 3,4 );\n`,
+      `( ${marker} a?.b )!.c;\nb( 3,4 );\n`,
+      `( ${marker} a?.[0] ).c;\nb( 3,4 );\n`,
+      `( ${marker} a?.() ).c;\nb( 3,4 );\n`,
+      `( ${marker} a?.b.c ).d;\nb( 3,4 );\n`,
+      `( ${marker} a?.b! ).c;\nb( 3,4 );\n`,
+      `( ${marker} a?.b!.c ).d;\nb( 3,4 );\n`,
+      `(( ${marker} a?.b )).c;\nb( 3,4 );\n`,
+    ])("leaves the comment of %j ordinary", (source) => {
+      expect(directiveOf(source)).toBeUndefined();
+    });
+
+    it("keeps the parentheses of a `new` callee and of an instantiation that an optional chain is in", () => {
+      // The outer parentheses go, and the ones around the chain stay.
+      expect(directiveOf(`( new ( ${marker} a?.b )( ) );\n`)).toBeUndefined();
+      expect(directiveOf(`( ( ( ${marker} a?.b )<T> ).c );\n`)).toBeUndefined();
+      expect(directiveOf(`( ( ${marker} a?.b )<T> );\n`)).toBe("biome-ignore-all");
+    });
+
+    it("reads the header as before where no parenthesis opens the file", () => {
+      expect(directiveOf(`${marker}\na( 1,2 );\n`)).toBe("biome-ignore-all");
+      expect(directiveOf(`a( 1,2 );\n${marker}\n`)).toBeUndefined();
+    });
+  });
+
   it("does not set the directive key on ordinary comments", () => {
     const comments = scanComments("// plain");
 
