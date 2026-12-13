@@ -5,12 +5,13 @@ import type { CommentKind } from "./types.js";
 interface DirectiveRule {
   pattern: RegExp;
   /**
-   * Fixed name, or derive it from the match — returning undefined rejects the
-   * match, for checks a single regex cannot express, and a list reports every
-   * directive the match carries (a docblock can hold several pragmas).
+   * Fixed name, or derive it from the match, and from the comment's text
+   * where the tool looks beyond what matched — returning undefined rejects
+   * the match, for checks a single regex cannot express, and a list reports
+   * every directive the match carries (a docblock can hold several pragmas).
    * Defaults to the full matched text.
    */
-  name?: string | ((match: RegExpExecArray) => string | readonly string[] | undefined);
+  name?: string | ((match: RegExpExecArray, text: string) => string | readonly string[] | undefined);
   blockOnly?: boolean;
   /** Only match line comments (e.g. JetBrains suppressions in JS/TS). */
   lineOnly?: boolean;
@@ -122,6 +123,35 @@ function namesFormatCategory(categories: string): boolean {
     }
     line = rest.replace(LEADING_BLANKS, "");
   }
+}
+
+// What Biome takes off behind its keyword, in this order, each in capitals
+// and then in small letters. The last one it finds names the kind.
+const BIOME_KINDS = ["-all", "-start", "-end"] as const;
+
+/**
+ * The suppression Biome reads from a comment line that opens with its
+ * keyword — in any case, and with `_` for the `-`: `/biome[-_]ignore/i`, as
+ * `parse_suppression_comment_with_line_prefix` in its biome_suppression
+ * crate puts it — given what follows the keyword on the line: the name of
+ * its kind, and what follows the kind. Biome then looks that name up in the
+ * whole comment, spelled as it is here (`base.find(kind.as_str())`), and
+ * reads no suppression from a comment without it. So `BIOME_IGNORE` alone
+ * suppresses nothing, and does in a comment that goes on to mention
+ * `biome-ignore`.
+ */
+function biomeSuppression(behindKeyword: string, text: string): { name: string; categories: string } | undefined {
+  let kind = "";
+  let categories = behindKeyword;
+  for (const suffix of BIOME_KINDS) {
+    for (const spelling of [suffix.toUpperCase(), suffix]) {
+      if (!categories.startsWith(spelling)) continue;
+      kind = suffix;
+      categories = categories.slice(spelling.length);
+    }
+  }
+  const name = `biome-ignore${kind}`;
+  return text.includes(name) ? { name, categories } : undefined;
 }
 
 // The comment texts dprint's TypeScript plugin takes for its node pragma: its
@@ -275,6 +305,18 @@ const RULES: DirectiveRule[] = [
     name: (match) => `biome-ignore${match[1] ?? ""}`,
     anyLine: true,
   },
+  // Biome takes the keyword in any case, and with `_` for its `-`, where the
+  // comment spells the name of the suppression's kind out somewhere (see
+  // biomeSuppression): the formatter leaves the statement below
+  // `// BIOME-IGNORE format: as biome-ignore does` as written. The kind is
+  // the last of the suffixes it takes off, so `biome-ignore-all-start` opens
+  // a range, in a comment that names `biome-ignore-start` as well. Checked
+  // against Biome 2.6.9 and 2.6.11.
+  {
+    pattern: /^biome[-_]ignore/i,
+    name: (match, text) => biomeSuppression(match.input.slice(match[0].length), text)?.name,
+    anyLine: true,
+  },
   // Biome's formatter drops the parentheses around an expression before it
   // reads the comments (`visit_parenthesized` in its syntax_rewriter.rs). So
   // behind the parentheses that open the file, a `biome-ignore-all` naming
@@ -283,8 +325,12 @@ const RULES: DirectiveRule[] = [
   // is written, rejects the same comment as misplaced. Checked against Biome
   // 2.6.9 and 2.6.11.
   {
-    pattern: /^biome-ignore-all/,
-    name: (match) => (namesFormatCategory(match.input.slice(match[0].length)) ? "biome-ignore-all" : undefined),
+    pattern: /^biome[-_]ignore/i,
+    name: (match, text) => {
+      const suppression = biomeSuppression(match.input.slice(match[0].length), text);
+      const fileWide = suppression?.name === "biome-ignore-all" && namesFormatCategory(suppression.categories);
+      return fileWide ? "biome-ignore-all" : undefined;
+    },
     anyLine: true,
     pastOpeningParens: true,
   },
@@ -1127,7 +1173,7 @@ function* ruleMatches(kind: CommentKind, text: string): Generator<RuleMatch> {
       const rawIndex = rule.rawText === true ? match.index : rule.value === true ? match.index + 2 : undefined;
       const opening = rawIndex === undefined ? index === 0 && match.index === 0 : rawIndex <= contentStart;
       const name =
-        typeof rule.name === "string" ? rule.name : typeof rule.name === "function" ? rule.name(match) : match[0];
+        typeof rule.name === "string" ? rule.name : typeof rule.name === "function" ? rule.name(match, text) : match[0];
       if (name === undefined) continue;
       const gates = {
         firstCommentOnly: rule.firstCommentOnly === true,

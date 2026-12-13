@@ -62,6 +62,20 @@ describe("removeComments next to the suppressions Biome and oxfmt place by their
     expect(removeComments(source).code).toBe(source);
   });
 
+  it("reads Biome's keyword in the other spellings Biome takes", () => {
+    // `BIOME-IGNORE` suppresses in a comment that names `biome-ignore` as
+    // well, and the comment in front of it places it as it places that one.
+    // Checked against Biome 2.6.9 and 2.6.11.
+    const source = "a( 1,2 ); /* note\n*/ // BIOME-IGNORE format: as biome-ignore does\nb( 3,4 );\n";
+
+    expect(removeComments(source).code).toBe(source);
+    expect(removeComments("// Biome_Ignore format: see biome-ignore\nb( 3,4 ); // note\n").code).toBe(
+      "// Biome_Ignore format: see biome-ignore\nb( 3,4 );\n",
+    );
+    // Without the name it is a comment like any other.
+    expect(removeComments("// BIOME-IGNORE format: aligned\nb( 3,4 );\n").code).toBe("b( 3,4 );\n");
+  });
+
   it("removes a comment spanning lines that nothing staying on its line precedes", () => {
     // The run of comments opens its line with or without them: the
     // suppression leads the statement below either way.
