@@ -1,3 +1,4 @@
+import { pathToFileURL } from "node:url";
 import { convert } from "ast-v8-to-istanbul";
 import v8ToIstanbul from "v8-to-istanbul";
 import { parseAstAsync } from "vitest/node";
@@ -33,7 +34,8 @@ export async function callsIgnoredByVitest(source: string): Promise<string[]> {
   const coverage = await convert({
     code: source,
     ast: parseAstAsync(source),
-    coverage: { url: "file:///main.js", functions: [neverRun(source)] },
+    // The converter turns the URL into a path, which has to be absolute on the platform: with a drive on Windows.
+    coverage: { url: pathToFileURL("main.js").href, functions: [neverRun(source)] },
   });
   const [file] = Object.values(coverage);
   const reported = new Set(Object.values(file?.statementMap ?? {}).map(({ start }) => `${start.line}:${start.column}`));
