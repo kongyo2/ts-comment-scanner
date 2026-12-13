@@ -1,7 +1,7 @@
 import { astGrepReach, rowStartOffsets, type AstGrepReach, type PrecedingNode } from "./astgrep.js";
 import { commentsOf, removalUnits, type Container, type RemovalUnit } from "./containers.js";
 import { countedHints, hintsNextNode, monocartLines, opensRow, textHints } from "./coverage.js";
-import { carriesAstGrepSuppression } from "./directives.js";
+import { DPRINT_IGNORES, carriesAstGrepSuppression } from "./directives.js";
 import { commentsAround, deciders, opensLineWithItsRun, tiedBehind, type LineRuns } from "./formatters.js";
 import {
   LINE_TERMINATOR,
@@ -35,6 +35,8 @@ export interface ShieldContext {
   casts: ReadonlySet<Comment>;
   /** The stretch between the code around a comment (see SourceAnalysis). */
   stretch: (comment: Comment) => Range;
+  /** Where the union and intersection types start (see SourceAnalysis). */
+  unionStarts: ReadonlySet<number>;
   /** The stretch behind a comment across which Biome holds it back (see SourceAnalysis). */
   heldBack: (comment: Comment) => Range;
   /** Where the switch statements reading a `no default` comment from the comment's place end (see SourceAnalysis). */
@@ -120,6 +122,9 @@ interface Front {
  *   of the nodes the suppression belongs to (see deciders, settleTie);
  * - behind a `no default` comment, the last comment up to the end of its
  *   switch, which oxlint would take for that comment otherwise;
+ * - in front of a union or intersection type, the block comment on the
+ *   type's line that makes dprint leave a pragma in front of the token before
+ *   the type to the type's first member;
  * - a JSX comment container right after a directive in a container
  *   (`{/* prettier-ignore *​/}`, which applies to the next sibling);
  * - the last JSDoc comment of a node in JavaScript, where an earlier one
@@ -242,6 +247,17 @@ export function shieldDirectives(
     if (start !== undefined) shieldLines(lineOf(start), lineOf((offsets[to + 1] ?? source.length) - 1));
   };
 
+  /** Where the code in front of the offset ends, past the comments and the blanks between the two. */
+  const codeEndBefore = (offset: number): number => {
+    let index = offset;
+    for (;;) {
+      while (index > 0 && isBlank(source[index - 1] as string)) index -= 1;
+      const comment = rangeAt(context.comments, index - 1);
+      if (comment === undefined) return index;
+      index = comment.start;
+    }
+  };
+
   /** Whether a comment that is still to be removed stands within the span. */
   const holdsRemoval = (span: Range): boolean => {
     const next = stillRemoved[firstIndexAtOrAfter(stillRemoved, span.start, (other) => other.start)];
@@ -322,6 +338,27 @@ export function shieldDirectives(
         if (opensItsLine(source, comment) && upToSemicolon.some((other) => !opensItsLine(source, other))) {
           lineSharers.push(upToSemicolon);
         }
+        added = true;
+      }
+    }
+    if (DPRINT_IGNORES.has(directive)) {
+      // dprint leaves the comments right in front of a union or intersection
+      // type to the type's first member where a block comment among them
+      // starts on the line the type starts on, and a pragma in front of the
+      // token before the type goes to that member with them. Without such a
+      // comment the pragma is the type's, all of which is then left as
+      // written. That comment is the last one in front of the type, and stays.
+      const { end } = context.stretch(comment);
+      const start = codeEndBefore(end);
+      const last = context.comments[firstIndexAtOrAfter(context.comments, end, (other) => other.start) - 1] as Comment;
+      const owned =
+        context.unionStarts.has(end) &&
+        comment.end <= start &&
+        last.start >= start &&
+        last.kind === "block" &&
+        !source.slice(last.start, end).includes("\n");
+      if (owned) {
+        gaps.push({ start, end, stays: "last", line: comment.endLine });
         added = true;
       }
     }

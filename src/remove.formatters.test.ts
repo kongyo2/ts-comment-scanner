@@ -625,3 +625,63 @@ describe("removeComments among many suppressions between the same two nodes", ()
     expect(removeComments(source).code).toBe(source);
   });
 });
+
+// dprint gives the comments right in front of a union or intersection type
+// to the type's first member where a block comment among them starts on the
+// line the type starts on (`does_first_child_own_leading_comments_on_same_line`
+// in its TypeScript plugin), and a pragma in front of the token before the
+// type goes to that member with them. Without such a comment the pragma is
+// the type's, all of which dprint then leaves as written. Checked against the
+// plugin's 0.101.0 and 0.104.2: over 30,000 generated sources, 1.24.0's
+// removal changed what either leaves as written in 7 of this kind, and this
+// one in none.
+describe("removeComments in front of a union type that a dprint-ignore stands before", () => {
+  it.each([
+    "type U /* dprint-ignore */ = /* note */ A< 1,2 > | B< 3,4 >;\n",
+    "type U /* dprint-ignore */ = /* note */ | A< 1,2 > | B< 3,4 >;\n",
+    "let v /* deno-fmt-ignore */ : /* note */ A< 1,2 > & B< 3,4 >;\n",
+    "function f(x /* dprint-ignore */ ? : /* note */ A< 1,2 > | B< 3,4 >) {}\n",
+    // The member that follows a bar is a type of its own.
+    "type U = A< 1,2 >\n// dprint-ignore\n| /* note */ B< 3,4 > & C< 5,6 >;\n",
+  ])("keeps the block comment on the type's line in %j", (source) => {
+    expect(removeComments(source).code).toBe(source);
+  });
+
+  it("keeps the last one of them, which stands on the type's line", () => {
+    expect(removeComments("type U\n// dprint-ignore\n= /* one */ /* two */ A< 1,2 > | B< 3,4 >;\n").code).toBe(
+      "type U\n// dprint-ignore\n= /* two */ A< 1,2 > | B< 3,4 >;\n",
+    );
+    expect(removeComments("type U /* dprint-ignore */ = /* one */\n/* two */ A< 1,2 > | B< 3,4 >;\n").code).toBe(
+      "type U /* dprint-ignore */ =\n/* two */ A< 1,2 > | B< 3,4 >;\n",
+    );
+  });
+
+  it.each([
+    // The pragma stands right in front of the type, and is the type's either way.
+    [
+      "type U = /* dprint-ignore */ /* note */ A< 1,2 > | B< 3,4 >;\n",
+      "type U = /* dprint-ignore */ A< 1,2 > | B< 3,4 >;\n",
+    ],
+    // No block comment starts on the type's line.
+    [
+      "type U /* dprint-ignore */ = // note\n A< 1,2 > | B< 3,4 >;\n",
+      "type U /* dprint-ignore */ =\n A< 1,2 > | B< 3,4 >;\n",
+    ],
+    [
+      "type U /* dprint-ignore */ = /* note */\n A< 1,2 > | B< 3,4 >;\n",
+      "type U /* dprint-ignore */ =\n A< 1,2 > | B< 3,4 >;\n",
+    ],
+    [
+      "type U /* dprint-ignore */ = /* no\nte */ A< 1,2 > | B< 3,4 >;\n",
+      "type U /* dprint-ignore */ =\n A< 1,2 > | B< 3,4 >;\n",
+    ],
+    // No comment stands in front of the type, or the type is no union.
+    [
+      "type U /* dprint-ignore */ = A< 1,2 > | B< 3,4 >; // note\n",
+      "type U /* dprint-ignore */ = A< 1,2 > | B< 3,4 >;\n",
+    ],
+    ["type U /* dprint-ignore */ = /* note */ A< 1,2 >;\n", "type U /* dprint-ignore */ = A< 1,2 >;\n"],
+  ])("removes the comment that decides nothing in %j", (source, expected) => {
+    expect(removeComments(source).code).toBe(expected);
+  });
+});

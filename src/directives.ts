@@ -128,6 +128,9 @@ function namesFormatCategory(categories: string): boolean {
 // own default, and the one `deno fmt` configures it with.
 const DPRINT_IGNORE_MARKERS = ["dprint-ignore", "deno-fmt-ignore"] as const;
 
+/** The names of the node pragmas dprint and `deno fmt` read. */
+export const DPRINT_IGNORES: ReadonlySet<string> = new Set(DPRINT_IGNORE_MARKERS);
+
 /**
  * Whether dprint leaves the node after a comment with this value as it is
  * (`text_has_dprint_ignore` in dprint-core): it looks at the first place the

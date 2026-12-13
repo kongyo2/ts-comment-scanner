@@ -1,6 +1,12 @@
 import { isFileWidePosition } from "./astgrep.js";
 import { attachContainers, emptiedBy, mergeContainers, type Container } from "./containers.js";
-import { activePositionalDirectives, bunMarkerOffset, isLegalComment, type DirectivePlacement } from "./directives.js";
+import {
+  DPRINT_IGNORES,
+  activePositionalDirectives,
+  bunMarkerOffset,
+  isLegalComment,
+  type DirectivePlacement,
+} from "./directives.js";
 import type { ImportGroupGap } from "./imports.js";
 import { LINE_TERMINATOR, isBlank, lineIndexAt, lineStartOffsets } from "./lines.js";
 import { byStart, rangesWithin, type Range } from "./ranges.js";
@@ -126,6 +132,7 @@ export function removeComments(source: string, options: RemoveOptions = {}): Rem
     shadows: analysis.shadows,
     casts: analysis.casts,
     stretch: analysis.stretch,
+    unionStarts: analysis.unionStarts,
     heldBack: analysis.heldBack,
     switchEnds: analysis.switchEnds,
   };
@@ -225,9 +232,6 @@ export function removeComments(source: string, options: RemoveOptions = {}): Rem
     tidyBlankLines = true;
   }
 }
-
-// The node pragmas dprint and `deno fmt` read (see their rule in directives.ts).
-const DPRINT_IGNORES: ReadonlySet<string> = new Set(["dprint-ignore", "deno-fmt-ignore"]);
 
 /**
  * Keeps `{" "}` out of the stretch a `dprint-ignore` that stays is read

@@ -76,6 +76,13 @@ export interface SourceAnalysis {
    */
   stretch: (comment: Range) => Range;
   /**
+   * Where the union and intersection types start, a leading `|` or `&`
+   * included: dprint leaves the comments in front of one to the type's first
+   * member where a block comment among them starts on the type's line (see
+   * the dprint pragmas in shields.ts).
+   */
+  unionStarts: ReadonlySet<number>;
+  /**
    * The stretch behind a comment across which Biome holds the comment back
    * before it places it (see stretchHeldBack). Worked out when asked for,
    * like the stretch.
@@ -162,6 +169,7 @@ export function analyzeSource(source: string, options: ScanOptions = {}): Source
   /** The JSDoc comments of every node tsc attaches some to, in document order. */
   const jsDocs: ts.JSDoc[][] = [];
   const emptyCases: EmptyCaseGap[] = [];
+  const unionStarts = new Set<number>();
 
   const collect = (found: readonly ts.CommentRange[] | undefined): void => {
     if (!found) return;
@@ -180,6 +188,7 @@ export function analyzeSource(source: string, options: ScanOptions = {}): Source
     const node = pending.pop() as ts.Node;
     if (ts.isJsxElement(node) || ts.isJsxFragment(node)) jsxParents.push(node);
     if (ts.isCaseBlock(node)) emptyCases.push(...emptyCaseGaps(source, sourceFile, node));
+    if (ts.isUnionTypeNode(node) || ts.isIntersectionTypeNode(node)) unionStarts.add(node.getStart(sourceFile));
     if ((ts.isBlock(node) && node.statements.length === 0) || (ts.isCaseBlock(node) && node.clauses.length === 0)) {
       // A block the parser had to make up, with no opening brace, holds nothing.
       const start = node.getStart(sourceFile);
@@ -347,6 +356,7 @@ export function analyzeSource(source: string, options: ScanOptions = {}): Source
     importGroups: importGroupGaps(source, sourceFile, comments),
     emptyCases: emptyCases.sort(byStart),
     stretch: perGap((comment) => stretchBetweenNodes(sourceFile, tokens, comment)),
+    unionStarts,
     heldBack: perGap((comment) => stretchHeldBack(sourceFile, tokens, comment)),
     switchEnds: (comment) => switchEndsAround(sourceFile, tokenAfter(comment.end), comment),
   };
