@@ -685,3 +685,110 @@ describe("removeComments in front of a union type that a dprint-ignore stands be
     expect(removeComments(source).code).toBe(expected);
   });
 });
+
+// Between the two sides of a for-in or for-of head, and between a binding or
+// a parameter and its default, oxfmt takes the comments that open their line
+// out of the code and prints them in front of the statement or the element
+// (`own_line_comments_before` in its print/mod.rs and parameters.rs); a
+// suppression among them then suppresses nothing. The first comment it
+// leaves in place ends them, and a suppression behind that one leaves the
+// expression behind it as written. Checked by hand against oxfmt 0.80.0 and
+// 0.82.0, and over generated sources (December 2026): of 30,000, 1.24.0's
+// removal changed what either leaves as written in 43 loop heads, and of
+// 140,000 this one in none.
+describe("removeComments in front of a suppression in a loop head, where oxfmt takes comments out", () => {
+  it.each([
+    // In a loop head a comment further up in the statement is left in place.
+    "for /* why */ (const k\n// oxfmt-ignore\nof a( 1,2 )) b( 3,4 );\n",
+    "for (/* why */ const k\n// prettier-ignore\nin a( 1,2 )) b( 3,4 );\n",
+    // So is one behind the left side that shares its line with the code in front of it.
+    "for (const k of /* why */\n// oxfmt-ignore\na( 1,2 )) b( 3,4 );\n",
+    "for (const k /* why */\n// oxfmt-ignore\nof (a( 1,2 ))) b( 3,4 );\n",
+    // One that shares its line with the comment before it alone needs that comment too.
+    "for (const k\n/* one */ /* two */\n// oxfmt-ignore\nof a( 1,2 )) b( 3,4 );\n",
+    "for (const k of (\n/* no\nte */ /* why */\n// oxfmt-ignore\na( 1,2 ))) b( 3,4 );\n",
+  ])("keeps the comment that ends the ones taken out in %j", (source) => {
+    expect(removeComments(source).code).toBe(source);
+  });
+
+  it("keeps the first comment that is left in place, and no other", () => {
+    expect(removeComments("for (const /* one */ k /* two */\n// oxfmt-ignore\nin a( 1,2 )) b( 3,4 );\n").code).toBe(
+      "for (const /* one */ k\n// oxfmt-ignore\nin a( 1,2 )) b( 3,4 );\n",
+    );
+    expect(
+      removeComments("for (const k\n// one\n/* two */ /* three */ // four\n// oxfmt-ignore\nof a( 1,2 )) b( 3,4 );\n")
+        .code,
+    ).toBe("for (const k\n/* two */ /* three */\n// oxfmt-ignore\nof a( 1,2 )) b( 3,4 );\n");
+    // A comment that stays for another reason serves.
+    expect(
+      removeComments("for (const k /*! legal */\n/* note */\n// oxfmt-ignore\nof a( 1,2 )) b( 3,4 );\n").code,
+    ).toBe("for (const k /*! legal */\n// oxfmt-ignore\nof a( 1,2 )) b( 3,4 );\n");
+  });
+
+  it("removes the comments that are taken out with the suppression, and those outside the head", () => {
+    expect(removeComments("for (const k\n// note\n// oxfmt-ignore\nof a( 1,2 )) b( 3,4 );\n").code).toBe(
+      "for (const k\n// oxfmt-ignore\nof a( 1,2 )) b( 3,4 );\n",
+    );
+    expect(removeComments("for (const k of a( 1,2 )) { // note\n// oxfmt-ignore\nb( 3,4 ); }\n").code).toBe(
+      "for (const k of a( 1,2 )) {\n// oxfmt-ignore\nb( 3,4 ); }\n",
+    );
+    expect(removeComments("for (const k of a( /* note */ // oxfmt-ignore\n1,2 )) b( 3,4 );\n").code).toBe(
+      "for (const k of a( // oxfmt-ignore\n1,2 )) b( 3,4 );\n",
+    );
+  });
+
+  it("leaves a suppression Biome or dprint reads to their own readings", () => {
+    expect(removeComments("for (const k of /* why */\n// dprint-ignore\na( 1,2 )) b( 3,4 );\n").code).toBe(
+      "for (const k of\n// dprint-ignore\na( 1,2 )) b( 3,4 );\n",
+    );
+  });
+});
+
+describe("removeComments in front of a suppression between a binding and its default, where oxfmt takes comments out", () => {
+  it.each([
+    // The comment that shares its line with the one before it ends the ones taken out.
+    "let [ a\n/* one */ /* two */\n// oxfmt-ignore\n= a( 1,2 ) ] = c;\n",
+    "function f(p\n/* one */ /* two */ =\n// oxfmt-ignore\na( 1,2 )) {}\n",
+    "let [ a = (\n/* one */ /* two */\n// oxfmt-ignore\na( 1,2 ) ) ] = c;\n",
+    // So does one behind the `=`, once the comments trailing the binding are printed with it —
+    // and the one that ends those stays, or the other would become one of them.
+    "let { q : d /* why */\n= /* note */\n// oxfmt-ignore\na( 1,2 ) } = c;\n",
+    "function f(p : T /* why */\n= /* note */\n// prettier-ignore\na( 1,2 )) {}\n",
+    "g = (p /* why */\n= /* note */\n// oxfmt-ignore\na( 1,2 )) => 1;\n",
+    // (A parameter is read up to its `?`, though it can have no default then.)
+    "function f(p ? /* why */\n= /* note */\n// oxfmt-ignore\na( 1,2 )) {}\n",
+  ])("keeps the comment that ends the ones taken out in %j", (source) => {
+    expect(removeComments(source).code).toBe(source);
+  });
+
+  it("keeps the comment that ends the ones trailing the binding, and no other of them", () => {
+    expect(removeComments("let [ a /* one */ /* two */\n= /* three */\n// oxfmt-ignore\na( 1,2 ) ] = c;\n").code).toBe(
+      "let [ a /* two */\n= /* three */\n// oxfmt-ignore\na( 1,2 ) ] = c;\n",
+    );
+    expect(removeComments("let [ a /* one */\n/* two */\n= /* three */\n// oxfmt-ignore\na( 1,2 ) ] = c;\n").code).toBe(
+      "let [ a /* one */\n= /* three */\n// oxfmt-ignore\na( 1,2 ) ] = c;\n",
+    );
+  });
+
+  it("removes the comments that trail the binding, or are taken out with the suppression", () => {
+    expect(removeComments("let [ a /* why */\n// oxfmt-ignore\n= a( 1,2 ) ] = c;\n").code).toBe(
+      "let [ a\n// oxfmt-ignore\n= a( 1,2 ) ] = c;\n",
+    );
+    expect(removeComments("let [ a\n// note\n// oxfmt-ignore\n= a( 1,2 ) ] = c;\n").code).toBe(
+      "let [ a\n// oxfmt-ignore\n= a( 1,2 ) ] = c;\n",
+    );
+    // No line break touches a comment in front of this suppression.
+    expect(removeComments("let [ a /* why */ = /* oxfmt-ignore */ a( 1,2 ) ] = c;\n").code).toBe(
+      "let [ a = /* oxfmt-ignore */ a( 1,2 ) ] = c;\n",
+    );
+  });
+
+  it("removes the comments around a suppression that stands in the binding or in the default", () => {
+    expect(removeComments("let [ [ /* oxfmt-ignore */ x /* note */ ] = a( 1,2 ) ] = c;\n").code).toBe(
+      "let [ [ /* oxfmt-ignore */ x] = a( 1,2 ) ] = c;\n",
+    );
+    expect(removeComments("let [ a /* note */ = a( // oxfmt-ignore\n 1,2 ) ] = c;\n").code).toBe(
+      "let [ a = a( // oxfmt-ignore\n 1,2 ) ] = c;\n",
+    );
+  });
+});

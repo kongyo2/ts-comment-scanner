@@ -134,6 +134,7 @@ export function removeComments(source: string, options: RemoveOptions = {}): Rem
     stretch: analysis.stretch,
     unionStarts: analysis.unionStarts,
     heldBack: analysis.heldBack,
+    hoistSite: analysis.hoistSite,
     switchEnds: analysis.switchEnds,
   };
   const search = containerSearch(containers);

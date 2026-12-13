@@ -89,11 +89,41 @@ export interface SourceAnalysis {
    */
   heldBack: (comment: Range) => Range;
   /**
+   * The place a comment stands in where oxfmt takes comments out and prints
+   * them in front of the code around them, if it stands in one (see
+   * HoistSite). Worked out when asked for: only a suppression oxfmt reads
+   * needs it.
+   */
+  hoistSite: (comment: Range) => HoistSite | undefined;
+  /**
    * Where the switch statements end that oxlint's default-case could read a
    * `no default` comment for at the comment's place (see switchEndsAround).
    * Worked out when asked for: only a `no default` comment needs it.
    */
   switchEnds: (comment: Range) => number[];
+}
+
+/**
+ * A place where oxfmt takes the comments that open their line out of the
+ * code and prints them in front of it (`own_line_comments_before` in its
+ * print/mod.rs and parameters.rs), for a comment that stands in one:
+ *
+ * - the head of a for-in or for-of statement, between the loop's left side
+ *   and the expression on its right. The comments go in front of the
+ *   statement, from the first comment of the statement on, where that one
+ *   stands behind the left side;
+ * - a binding element or a parameter with a default, between what is bound
+ *   and the default. The comments go in front of the element, once the ones
+ *   trailing what is bound are printed with it.
+ *
+ * The parentheses around the expression or the default are no part of it to
+ * oxfmt, and the comments behind them stand in the place as well.
+ */
+export interface HoistSite {
+  /** Where the comments start that oxfmt reads at the place: the statement of a loop, the end of what a default is for. */
+  start: number;
+  /** Where the left side of a loop ends; left out for a default. */
+  leftEnd?: number;
 }
 
 /**
@@ -358,6 +388,7 @@ export function analyzeSource(source: string, options: ScanOptions = {}): Source
     stretch: perGap((comment) => stretchBetweenNodes(sourceFile, tokens, comment)),
     unionStarts,
     heldBack: perGap((comment) => stretchHeldBack(sourceFile, tokens, comment)),
+    hoistSite: (comment) => hoistSiteAround(sourceFile, tokenAfter(comment.end), comment),
     switchEnds: (comment) => switchEndsAround(sourceFile, tokenAfter(comment.end), comment),
   };
 }
@@ -616,6 +647,34 @@ function switchSlots(token: ts.Node): { fallthroughSlot: boolean; noDefaultSlot:
       (node !== parent || token.kind !== ts.SyntaxKind.CaseKeyword);
   }
   return { fallthroughSlot, noDefaultSlot };
+}
+
+/**
+ * The place the comment stands in where oxfmt takes comments out of the code
+ * (see HoistSite). `token` is the token after the comment: the `in`, `of` or
+ * `=` of the place, or one that what follows it opens with, so the place is
+ * the first loop, or element with a default, around the token.
+ */
+function hoistSiteAround(sourceFile: ts.SourceFile, token: ts.Node, comment: Range): HoistSite | undefined {
+  for (let node = token.parent; !ts.isSourceFile(node); node = node.parent) {
+    // What `in`, `of` or `=` follows, what follows it, and where oxfmt starts to read the comments.
+    let sides: [left: ts.Node, right: ts.Node, start: number | undefined];
+    if (ts.isForInStatement(node) || ts.isForOfStatement(node)) {
+      sides = [node.initializer, node.expression, node.getStart(sourceFile)];
+    } else if ((ts.isBindingElement(node) || ts.isParameter(node)) && node.initializer !== undefined) {
+      const type = ts.isParameter(node) ? node.type : undefined;
+      const optional = ts.isParameter(node) ? node.questionToken : undefined;
+      sides = [type ?? optional ?? node.name, node.initializer, undefined];
+    } else {
+      continue;
+    }
+    const [left, right, start] = sides;
+    let inner = right;
+    while (ts.isParenthesizedExpression(inner)) inner = inner.expression;
+    if (comment.start < left.end || comment.end > inner.getStart(sourceFile)) return undefined;
+    return start === undefined ? { start: left.end } : { start, leftEnd: left.end };
+  }
+  return undefined;
 }
 
 /**

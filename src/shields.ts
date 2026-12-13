@@ -39,6 +39,8 @@ export interface ShieldContext {
   unionStarts: ReadonlySet<number>;
   /** The stretch behind a comment across which Biome holds it back (see SourceAnalysis). */
   heldBack: (comment: Comment) => Range;
+  /** The place a comment stands in where oxfmt takes comments out of the code (see SourceAnalysis). */
+  hoistSite: (comment: Comment) => { start: number; leftEnd?: number } | undefined;
   /** Where the switch statements reading a `no default` comment from the comment's place end (see SourceAnalysis). */
   switchEnds: (comment: Comment) => number[];
 }
@@ -66,6 +68,24 @@ interface Gap extends Range {
   stays: "first" | "last";
   /** The line the directive ends on. */
   line: number;
+}
+
+/**
+ * The comments in front of a suppression at a place where oxfmt takes the
+ * comments that open their line out of the code (see HoistSite in
+ * scanner.ts), as far as they decide whether the suppression goes with
+ * them (see settleHoist).
+ */
+interface Hoist {
+  /**
+   * The comments oxfmt reads there in front of the suppression: the first
+   * that it leaves in place ends the ones it takes out.
+   */
+  inFront: readonly Comment[];
+  /** Where the left side of a loop ends, in front of which a comment is left in place; -1 where no comment is. */
+  leftEnd: number;
+  /** The comment in front of those that ends the ones trailing what a default is for, where one does. */
+  trailing: Comment | undefined;
 }
 
 /**
@@ -116,6 +136,9 @@ interface Front {
  *   would leave a line break next to it (see PLACED_BY_LINE), or one right
  *   beside it that keeps it from an end of its line (see
  *   PLACED_BY_NEIGHBOURS);
+ * - in front of such a suppression in the head of a for-in or for-of
+ *   statement, or in front of a default, the comment that ends the ones
+ *   oxfmt takes out and prints in front of the code (see settleHoist);
  * - between the two nodes such a suppression stands between, where a
  *   formatter reads the comments there one after another, or reads on from
  *   the suppression past the tokens behind it, a comment that decides which
@@ -183,6 +206,8 @@ export function shieldDirectives(
    * of its statement, where one of them shares its line with what precedes it.
    */
   const lineSharers: Comment[][] = [];
+  /** The suppressions that a comment keeps oxfmt from taking out of the code (see Hoist). */
+  const hoists: Hoist[] = [];
   const rowTails: Range[] = [];
   const shadows = new Set<Comment>();
   const astGrepReaches: AstGrepReach[] = [];
@@ -324,6 +349,24 @@ export function shieldDirectives(
     }
     if (PLACED_BY_NEIGHBOURS.has(directive)) {
       placedByNeighbours.add(comment);
+      // Between the two sides of a for-in or for-of head, and between a
+      // binding or a parameter and its default, oxfmt takes the comments
+      // that open their line out and prints them in front of the statement
+      // or the element — a suppression among them then suppresses nothing.
+      // The first comment it leaves in place ends them, and keeps the ones
+      // behind it where they are: a suppression among those leaves the code
+      // behind it as written.
+      const site = context.hoistSite(comment);
+      if (site !== undefined) {
+        const hoist = hoistInFront(
+          rangesWithin(context.comments, { start: site.start, end: comment.start }),
+          site.leftEnd,
+        );
+        if (hoist !== undefined) {
+          hoists.push(hoist);
+          added = true;
+        }
+      }
       // oxfmt takes the last comment in front of the `;` that ends a statement
       // for the statement's suppression: the comments from this one up to
       // such a `;` keep it from being that one, and the last of them stays.
@@ -618,6 +661,44 @@ export function shieldDirectives(
   };
 
   /**
+   * What the comments at a place where oxfmt takes comments out of the code
+   * (see Hoist) decide for a suppression behind them, if anything. In a loop
+   * head oxfmt reads every comment from the statement's start on, and leaves
+   * one in front of the end of the left side in place. In front of a
+   * default it has printed the comments trailing what the default is for by
+   * then: the ones up to the first that opens its line, or through the first
+   * that ends its line (see deciders in formatters.ts).
+   */
+  const hoistInFront = (comments: readonly Comment[], leftEnd: number | undefined): Hoist | undefined => {
+    let inFront = comments;
+    let trailing: Comment | undefined;
+    if (leftEnd === undefined) {
+      const touched = comments.findIndex((other) => touchesLineEdge(source, other));
+      if (touched === -1) return undefined;
+      trailing = comments[touched] as Comment;
+      inFront = comments.slice(opensItsLine(source, trailing) ? touched : touched + 1);
+    }
+    const stays = (other: Comment): boolean => other.start <= (leftEnd ?? -1) || !opensItsLine(source, other);
+    return inFront.some(stays) ? { inFront, leftEnd: leftEnd ?? -1, trailing } : undefined;
+  };
+
+  /**
+   * Keeps the comment that ends what oxfmt takes out of the code in front of
+   * a suppression (see Hoist): the first of the comments in front of it that
+   * stands in front of the end of a loop's left side, or that does not open
+   * its line — with the comment before it, where that is all it shares its
+   * line with, and it would open the line without. In front of a default,
+   * the comment that ends the ones trailing what the default is for stays
+   * too, or the one kept would become one of them.
+   */
+  const settleHoist = ({ inFront, leftEnd, trailing }: Hoist): void => {
+    const at = inFront.findIndex((other) => other.start <= leftEnd || !opensItsLine(source, other));
+    const ending = inFront[at] as Comment;
+    const held = ending.start <= leftEnd || sharesLineWithWhatStays(ending, -1);
+    protect([...inFront.slice(held ? at : at - 1, at + 1), ...(trailing === undefined ? [] : [trailing])]);
+  };
+
+  /**
    * The removals in the run of comments around the given one (see
    * PLACED_BY_LINE), and among the comments it is read with, that would
    * leave a line break in their place (see leavesLineBreak).
@@ -707,6 +788,7 @@ export function shieldDirectives(
     for (const line of blockingLines) protect(lineOpeningGroup(source, unitsOnLine(line)));
     for (const gap of gaps) settleGap(gap);
     for (const sharers of lineSharers) settleSharers(sharers);
+    for (const hoist of hoists) settleHoist(hoist);
     // Where too many suppressions would be read with the same comments, those stay.
     for (const span of crowded) protect(rangesWithin(stillRemoved, span));
     protect([...shadows]);
