@@ -328,12 +328,16 @@ function gapHolders(
     const intact =
       gap.splits.every((sorter) => splits.includes(sorter)) && gap.spaced.every((linter) => spaced.includes(linter));
     if (intact) continue;
-    const inGap = rangesWithin(removals, gap);
+    // Where a linter measures from the token in front of the `;` that ends
+    // the statement before the gap, the comments in front of that `;` hold
+    // its lines as well.
+    const span = { start: gap.lead ?? gap.start, end: gap.end };
+    const inGap = rangesWithin(removals, span);
     // An empty line in the gap already starts a group for both sorters and
     // is the empty line both linters want.
     if (inGap.some((comment) => holders.has(comment))) throw unexpectedResult();
     const holder = inGap.findLast(
-      (comment) => comment.endLine > comment.line || LINE_TERMINATOR.test(source.slice(gap.start, comment.start)),
+      (comment) => comment.endLine > comment.line || LINE_TERMINATOR.test(source.slice(span.start, comment.start)),
     );
     if (holder === undefined) throw unexpectedResult();
     found.push(holder);

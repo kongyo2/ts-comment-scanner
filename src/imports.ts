@@ -1,5 +1,5 @@
 import ts from "typescript";
-import { LINE_BREAK, holdsTwoBreaks, isBlank } from "./lines.js";
+import { LINE_BREAK, LINE_TERMINATOR, holdsTwoBreaks, isBlank } from "./lines.js";
 import { byStart, gapsWithin, rangesWithin, type Range } from "./ranges.js";
 
 type ImportSorter = "typescript" | "dprint";
@@ -7,12 +7,14 @@ type ImportSorter = "typescript" | "dprint";
 /**
  * The linters whose newline-after-import rule wants an empty line between
  * the imports and the code after them: eslint-plugin-import ("eslint"),
- * whose rule eslint-plugin-import-lite carries over; eslint-plugin-import-x
- * ("import-x"), which measures from the comments trailing the import since
- * 4.18.1 and read the rule as eslint-plugin-import does before; and oxlint,
- * which ports it ("oxlint").
+ * whose rule eslint-plugin-import-lite carries over; eslint-plugin-import-x,
+ * which read the rule as eslint-plugin-import does up to 4.18.0, measures
+ * from the comments trailing the import in 4.18.1 ("import-x-4.18"), and
+ * from 4.19.0 on leaves the `;` that opens the next statement's line out of
+ * the import as well ("import-x"); and oxlint, which ports the rule
+ * ("oxlint").
  */
-type ImportLinter = "eslint" | "import-x" | "oxlint";
+type ImportLinter = "eslint" | "import-x-4.18" | "import-x" | "oxlint";
 
 /**
  * The gap in front of an import or export declaration that an import sorter
@@ -28,6 +30,41 @@ export interface ImportGroupGap extends Range {
   splits: ImportSorter[];
   /** The linters that find the empty line they want in the gap. */
   spaced: ImportLinter[];
+  /**
+   * Where the token ends that stands in front of the `;` ending the statement
+   * before the gap, for a statement the linters measure from: the comments
+   * from there on hold the lines eslint-plugin-import-x counts where it
+   * leaves that `;` to the statement after it (see Semicolon). Left out
+   * where no `;` ends the statement, or no linter reads the gap.
+   */
+  lead?: number;
+}
+
+/**
+ * The `;` that ends the statement in front of a gap the linters read. Code
+ * without semicolons opens a line with one where the line would otherwise
+ * continue the statement above (`;[1, 2].forEach(f)`), and the parser gives
+ * that `;` to the statement above. From 4.19.0 on eslint-plugin-import-x
+ * takes the statement to end in front of it there (`getStatementEnd` in its
+ * newline-after-import.js): where the `;` stands on the line the next
+ * statement starts on, below the line the token before it ends on.
+ */
+interface Semicolon {
+  /** Where the token in front of the `;` ends. */
+  lead: number;
+  /** Where the `;` stands. */
+  at: number;
+  /**
+   * Where the statement after it starts to the linter: at its first token, a
+   * decorator included, or at the `export` of a class whose decorators stand
+   * in front of that keyword.
+   */
+  next: number;
+}
+
+/** A gap as the linters measure it: its span, and the `;` in front of it, if any. */
+interface LinterGap extends Range {
+  semicolon: Semicolon | undefined;
 }
 
 /**
@@ -65,7 +102,9 @@ export interface ImportGroupGap extends Range {
  *   statements. eslint-plugin-import-x 4.18.1 measures from the end of the
  *   comments trailing the import instead (see trailingCommentsEnd), so a
  *   comment that starts on the import's line and ends further down holds no
- *   line for it.
+ *   line for it; from 4.19.0 on it measures from the token in front of a `;`
+ *   that opens the next statement's line (see Semicolon), so the lines
+ *   between that token and the `;` count, comment lines among them.
  *
  * The sorters start a group at an empty line, and the linters find theirs
  * there, which is what removal leaves where it deletes the comments that held
@@ -82,6 +121,7 @@ export function importGroupGaps(
 ): ImportGroupGap[] {
   const sorters = new Map<ts.Statement, Set<ImportSorter>>();
   const linters = new Map<ts.Statement, Set<ImportLinter>>();
+  const semicolons = new Map<ts.Statement, Semicolon>();
   for (const statements of [sourceFile.statements, ...ambientModuleBodies(sourceFile)]) {
     for (const declaration of statements.filter(ts.isImportDeclaration).slice(1)) {
       addReader(sorters, declaration, "typescript");
@@ -93,26 +133,49 @@ export function importGroupGaps(
   for (const declaration of adjacentOfOneKind(sourceFile.statements, dprintKind)) {
     addReader(sorters, declaration, "dprint");
   }
-  for (const statement of statementsAfterImports(sourceFile.statements, true)) {
-    for (const linter of ["eslint", "import-x", "oxlint"] as const) addReader(linters, statement, linter);
-  }
-  for (const statements of moduleBodies(sourceFile.statements)) {
-    for (const statement of statementsAfterImports(statements, false)) {
-      for (const linter of ["eslint", "import-x"] as const) addReader(linters, statement, linter);
+  const read = (statements: readonly ts.Statement[], requires: boolean, readers: readonly ImportLinter[]): void => {
+    for (const [before, statement] of statementsAfterImports(statements, requires)) {
+      for (const linter of readers) addReader(linters, statement, linter);
+      const semicolon = semicolonBefore(before, statement, sourceFile);
+      if (semicolon !== undefined) semicolons.set(statement, semicolon);
     }
+  };
+  read(sourceFile.statements, true, ["eslint", "import-x-4.18", "import-x", "oxlint"]);
+  for (const statements of moduleBodies(sourceFile.statements)) {
+    read(statements, false, ["eslint", "import-x-4.18", "import-x"]);
   }
   return [...new Set([...sorters.keys(), ...linters.keys()])]
     .map((statement) => {
       const gap = { start: statement.pos, end: gapEnd(statement, sourceFile) };
+      const semicolon = semicolons.get(statement);
       const splits = [...(sorters.get(statement) ?? [])].filter((sorter) =>
         STARTS_GROUP[sorter](source, gap, comments),
       );
       const spaced = [...(linters.get(statement) ?? [])].filter((linter) =>
-        FINDS_EMPTY_LINE[linter](source, gap, comments),
+        FINDS_EMPTY_LINE[linter](source, { ...gap, semicolon }, comments),
       );
-      return { ...gap, splits, spaced };
+      return { ...gap, splits, spaced, ...(semicolon === undefined ? {} : { lead: semicolon.lead }) };
     })
     .sort(byStart);
+}
+
+/**
+ * The `;` that ends the statement in front of the one the linters measure,
+ * with what eslint-plugin-import-x reads around it (see Semicolon), if the
+ * statement ends in one that a token precedes.
+ */
+function semicolonBefore(
+  before: ts.Statement,
+  statement: ts.Statement,
+  sourceFile: ts.SourceFile,
+): Semicolon | undefined {
+  // An import, and a statement that holds a require, has a token in front of its `;`.
+  const [inFront, last] = before.getChildren(sourceFile).slice(-2) as [ts.Node, ts.Node];
+  if (last.kind !== ts.SyntaxKind.SemicolonToken) return undefined;
+  const exportKeyword = ts.isClassDeclaration(statement)
+    ? statement.modifiers?.find((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword)
+    : undefined;
+  return { lead: inFront.end, at: last.getStart(sourceFile), next: (exportKeyword ?? statement).getStart(sourceFile) };
 }
 
 /** Records that the tool reads the gap in front of the statement. */
@@ -132,20 +195,34 @@ const STARTS_GROUP: Readonly<
 
 // Whether the linter finds its empty line in the gap.
 const FINDS_EMPTY_LINE: Readonly<
-  Record<ImportLinter, (source: string, gap: Range, comments: readonly Range[]) => boolean>
+  Record<ImportLinter, (source: string, gap: LinterGap, comments: readonly Range[]) => boolean>
 > = {
   eslint: holdsTwoBreaks(LINE_BREAK),
-  "import-x": (source, gap, comments) =>
-    holdsTwoBreaks(LINE_BREAK)(source, { start: trailingCommentsEnd(source, gap, comments), end: gap.end }),
+  "import-x-4.18": (source, gap, comments) => spacedPastTrailingComments(source, gap, comments),
+  "import-x": (source, { start, end, semicolon }, comments) => {
+    // The `;` on the line the next statement starts on, below the line the
+    // token in front of it ends on, is left to that statement.
+    const leftOut =
+      semicolon !== undefined &&
+      !LINE_TERMINATOR.test(source.slice(semicolon.at, semicolon.next)) &&
+      LINE_TERMINATOR.test(source.slice(semicolon.lead, semicolon.at));
+    return spacedPastTrailingComments(source, { start: leftOut ? semicolon.lead : start, end }, comments);
+  },
   oxlint: holdsTwoBreaks("\n"),
 };
+
+/** Whether the code after the gap starts two or more lines below the end of the comments trailing what precedes it. */
+function spacedPastTrailingComments(source: string, gap: Range, comments: readonly Range[]): boolean {
+  return holdsTwoBreaks(LINE_BREAK)(source, { start: trailingCommentsEnd(source, gap, comments), end: gap.end });
+}
 
 /**
  * Where the comments trailing the statement in front of the gap end, as
  * eslint-plugin-import-x reads them (`getTrailingComments` in its
  * utils/trailing-comments.js): the comments after the statement that each
  * start on the line the statement, or the comment before, ends on, with no
- * token in between — the `export` in front of a decorated class ends them.
+ * token in between — the `export` in front of a decorated class ends them,
+ * and so does the `;` of a statement measured from the token in front of it.
  * The gap's start when none does.
  */
 function trailingCommentsEnd(source: string, gap: Range, comments: readonly Range[]): number {
@@ -170,18 +247,22 @@ function gapEnd(statement: ts.Statement, sourceFile: ts.SourceFile): number {
 
 /**
  * The statements the newline-after-import rules measure from the statement
- * before them: the ones after an import that are none (see isImport), and,
- * where `requires` asks, the ones after a statement holding a require that
- * hold none (see holdsRequire).
+ * before them, each with that statement: the ones after an import that are
+ * none (see isImport), and, where `requires` asks, the ones after a statement
+ * holding a require that hold none (see holdsRequire).
  */
-function statementsAfterImports(statements: readonly ts.Statement[], requires: boolean): ts.Statement[] {
+function statementsAfterImports(
+  statements: readonly ts.Statement[],
+  requires: boolean,
+): Array<[before: ts.Statement, statement: ts.Statement]> {
   const holding = statements.map((statement) => requires && holdsRequire(statement));
-  return statements.filter(
-    (statement, index) =>
-      index > 0 &&
-      ((isImport(statements[index - 1] as ts.Statement) && !isImport(statement)) ||
-        (holding[index - 1] === true && !holding[index])),
-  );
+  return statements.flatMap((statement, index) => {
+    const before = statements[index - 1];
+    const measured =
+      before !== undefined &&
+      ((isImport(before) && !isImport(statement)) || (holding[index - 1] === true && !holding[index]));
+    return measured ? [[before, statement] as [ts.Statement, ts.Statement]] : [];
+  });
 }
 
 /** Whether the linters read the statement as an import: an import declaration, or an `import x = …` not exported. */

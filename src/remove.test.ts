@@ -1665,6 +1665,34 @@ describe("removeComments between the imports and the code after them", () => {
     );
   });
 
+  it("leaves an empty line in front of a `;` that opens the next statement's line", () => {
+    // Checked against eslint-plugin-import-x 4.20.1: from 4.19.0 on the rule
+    // leaves such a `;` to the statement after it and measures from the token
+    // in front of it, so the comment lines between the two count. Over 17,049
+    // generated sources 1.24.0's removal added a report in 101, and this one
+    // adds none.
+    const bare = 'import { a } from "./a"';
+
+    expect(removeComments(`${bare}\n// note\n;[a].forEach(f);\n`).code).toBe(`${bare}\n\n;[a].forEach(f);\n`);
+    expect(removeComments(`${bare} // why\n// one\n/* two */ ;[a].forEach(f);\n`).code).toBe(
+      `${bare}\n\n;[a].forEach(f);\n`,
+    );
+    expect(removeComments(`${bare}\n/* note\n */ ;[a].forEach(f);\n`).code).toBe(`${bare}\n\n;[a].forEach(f);\n`);
+    expect(removeComments(`const x = require("x")\n/* note\n   more */\n;(function () {})();\n`).code).toBe(
+      `const x = require("x")\n\n;(function () {})();\n`,
+    );
+    expect(removeComments(`${bare}\n// note\n;@d export class C {}\n`).code).toBe(`${bare}\n\n;@d export class C {}\n`);
+  });
+
+  it("leaves none in front of a `;` the rule gives to the import", () => {
+    const bare = 'import { a } from "./a"';
+
+    // The statement starts below the `;`, which ends the import then.
+    expect(removeComments(`${bare}\n// note\n; // why\n[a].forEach(f);\n`).code).toBe(`${bare}\n;\n[a].forEach(f);\n`);
+    // One line down was not enough before either.
+    expect(removeComments(`${bare} // note\n;[a].forEach(f);\n`).code).toBe(`${bare}\n;[a].forEach(f);\n`);
+  });
+
   it("adds no empty line where a blank line stays", () => {
     expect(removeComments(`${a}\n\n// note\nf(a);\n`).code).toBe(`${a}\n\nf(a);\n`);
     expect(removeComments(`${a}\n// note\n\nf(a);\n`).code).toBe(`${a}\n\nf(a);\n`);
