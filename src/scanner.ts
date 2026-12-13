@@ -2,7 +2,7 @@ import ts from "typescript";
 import { isFileWidePosition, type PrecedingNode } from "./astgrep.js";
 import { bunMarkerOffset, carriesAstGrepSuppression, directiveNames, type DirectivePlacement } from "./directives.js";
 import { stretchBetweenNodes, stretchHeldBack } from "./formatters.js";
-import { importGroupGaps, type ImportGroupGap } from "./imports.js";
+import { importGroupGaps, unparenthesized, type ImportGroupGap } from "./imports.js";
 import { jsxLayout, type JsxLayout } from "./jsx.js";
 import { LINE_BREAK, holdsTwoBreaks } from "./lines.js";
 import { byStart, firstIndexAtOrAfter, rangeAt, type Range } from "./ranges.js";
@@ -654,7 +654,7 @@ function switchSlots(token: ts.Node): { fallthroughSlot: boolean; noDefaultSlot:
 function hoistSiteAround(sourceFile: ts.SourceFile, token: ts.Node, comment: Range): HoistSite | undefined {
   for (let node = token.parent; !ts.isSourceFile(node); node = node.parent) {
     // What `in`, `of` or `=` follows, what follows it, and where oxfmt starts to read the comments.
-    let sides: [left: ts.Node, right: ts.Node, start: number | undefined];
+    let sides: [left: ts.Node, right: ts.Expression, start: number | undefined];
     if (ts.isForInStatement(node) || ts.isForOfStatement(node)) {
       sides = [node.initializer, node.expression, node.getStart(sourceFile)];
     } else if ((ts.isBindingElement(node) || ts.isParameter(node)) && node.initializer !== undefined) {
@@ -665,9 +665,7 @@ function hoistSiteAround(sourceFile: ts.SourceFile, token: ts.Node, comment: Ran
       continue;
     }
     const [left, right, start] = sides;
-    let inner = right;
-    while (ts.isParenthesizedExpression(inner)) inner = inner.expression;
-    if (comment.start < left.end || comment.end > inner.getStart(sourceFile)) return undefined;
+    if (comment.start < left.end || comment.end > unparenthesized(right).getStart(sourceFile)) return undefined;
     return start === undefined ? { start: left.end } : { start, leftEnd: left.end };
   }
   return undefined;

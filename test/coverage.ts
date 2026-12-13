@@ -2,6 +2,11 @@ import { convert } from "ast-v8-to-istanbul";
 import v8ToIstanbul from "v8-to-istanbul";
 import { parseAstAsync } from "vitest/node";
 
+/** What V8 reports for a source that never ran: one block over all of it, entered no times. */
+function neverRun(source: string) {
+  return { functionName: "", isBlockCoverage: true, ranges: [{ startOffset: 0, endOffset: source.length, count: 0 }] };
+}
+
 /**
  * The rows (1-based) of the source that c8 leaves out of its report: the ones
  * v8-to-istanbul, the converter c8 reports with, marks as ignored. Every row
@@ -11,9 +16,7 @@ import { parseAstAsync } from "vitest/node";
 export async function ignoredByC8(source: string): Promise<number[]> {
   const converter = v8ToIstanbul("/main.js", 0, { source });
   await converter.load();
-  converter.applyCoverage([
-    { functionName: "", isBlockCoverage: true, ranges: [{ startOffset: 0, endOffset: source.length, count: 0 }] },
-  ]);
+  converter.applyCoverage([neverRun(source)]);
   const [file] = Object.values(converter.toIstanbul());
   return Object.entries(file?.s ?? {})
     .filter(([, count]) => count > 0)
@@ -30,12 +33,7 @@ export async function callsIgnoredByVitest(source: string): Promise<string[]> {
   const coverage = await convert({
     code: source,
     ast: parseAstAsync(source),
-    coverage: {
-      url: "file:///main.js",
-      functions: [
-        { functionName: "", isBlockCoverage: true, ranges: [{ startOffset: 0, endOffset: source.length, count: 0 }] },
-      ],
-    },
+    coverage: { url: "file:///main.js", functions: [neverRun(source)] },
   });
   const [file] = Object.values(coverage);
   const reported = new Set(Object.values(file?.statementMap ?? {}).map(({ start }) => `${start.line}:${start.column}`));

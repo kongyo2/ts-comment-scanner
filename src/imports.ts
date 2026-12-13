@@ -172,11 +172,14 @@ function semicolonBefore(
 ): Semicolon | undefined {
   const last = before.getLastToken(sourceFile);
   if (last?.kind !== ts.SyntaxKind.SemicolonToken) return undefined;
-  const exportKeyword = ts.isClassDeclaration(statement)
-    ? statement.modifiers?.find((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword)
-    : undefined;
+  const next = (ts.isClassDeclaration(statement) ? exportKeywordOf(statement) : undefined) ?? statement;
   // A token's leading trivia starts where the token in front of it ends.
-  return { lead: last.pos, at: last.getStart(sourceFile), next: (exportKeyword ?? statement).getStart(sourceFile) };
+  return { lead: last.pos, at: last.getStart(sourceFile), next: next.getStart(sourceFile) };
+}
+
+/** The `export` among the declaration's modifiers, if it has one. */
+function exportKeywordOf(declaration: ts.ClassDeclaration | ts.ImportEqualsDeclaration): ts.ModifierLike | undefined {
+  return declaration.modifiers?.find((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword);
 }
 
 /** Records that the tool reads the gap in front of the statement. */
@@ -270,8 +273,7 @@ function statementsAfterImports(
 function isImport(statement: ts.Statement): boolean {
   return (
     ts.isImportDeclaration(statement) ||
-    (ts.isImportEqualsDeclaration(statement) &&
-      statement.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword) !== true)
+    (ts.isImportEqualsDeclaration(statement) && exportKeywordOf(statement) === undefined)
   );
 }
 
@@ -354,7 +356,8 @@ function isRequireCall(call: ts.CallExpression): boolean {
   );
 }
 
-function unparenthesized(expression: ts.Expression): ts.Expression {
+/** The expression inside the parentheses around it, however many there are. */
+export function unparenthesized(expression: ts.Expression): ts.Expression {
   let inner = expression;
   while (ts.isParenthesizedExpression(inner)) inner = inner.expression;
   return inner;
