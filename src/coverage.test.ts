@@ -1,17 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { ignoredByC8 } from "../test/coverage.js";
-import { hintsNextNode, monocartLines, opensRow, textHints } from "./coverage.js";
+import { callsIgnoredByVitest, ignoredByC8 } from "../test/coverage.js";
+import { countedHints, hintsNextNode, monocartLines, opensRow, textHints } from "./coverage.js";
 import { rowStartOffsets } from "./astgrep.js";
 import { lineIndexAt } from "./lines.js";
 
 // coverage.ts mirrors how the coverage tools that count lines read an
-// `ignore next` hint. For c8 the tests run the real converter — v8-to-istanbul,
-// a devDependency — so the mirror cannot drift from it silently. Node's test
-// runner and monocart-coverage-reports are not installed here: what the tests
-// expect of them is what `getLines` in Node 22's
-// lib/internal/test_runner/coverage.js and `getIgnoredRanges` in monocart
-// 3.2.1's lib/converter/ignore.js do with the same text, and of Vitest's v8
-// provider what `getIgnoreHints` in ast-v8-to-istanbul 1.0.5 does.
+// `ignore next` hint. For c8 and for Vitest's v8 provider the tests run the
+// real converters — v8-to-istanbul and ast-v8-to-istanbul, devDependencies —
+// so the mirror cannot drift from them silently. Node's test runner and
+// monocart-coverage-reports are not installed here: what the tests expect of
+// them is what `getLines` in Node 22's lib/internal/test_runner/coverage.js
+// and `getIgnoredRanges` in monocart 3.2.1's lib/converter/ignore.js do with
+// the same text.
 
 /**
  * The rows (1-based) c8 ignores going by the mirror: the converter's loop over
@@ -81,6 +81,71 @@ describe("textHints and opensRow, against v8-to-istanbul", () => {
   ])("finds no hint where c8 reads none, in %j", async (source) => {
     expect(textHints(source)).toEqual([]);
     expect(await ignoredByC8(source)).toEqual([]);
+  });
+});
+
+/**
+ * The calls on the rows Vitest's v8 provider ignores going by the mirror: the
+ * row of the first hint with a count on each row, and the rows that hint
+ * counts below it.
+ */
+function callsOnCountedRows(source: string): string[] {
+  const rows = rowStartOffsets(source);
+  const ignored = new Set<number>();
+  const read = new Set<number>();
+  for (const hint of countedHints(source)) {
+    const row = lineIndexAt(rows, hint.offset);
+    if (read.has(row)) continue;
+    read.add(row);
+    for (let below = row; below <= row + hint.rows; below += 1) ignored.add(below);
+  }
+  return source.split("\n").flatMap((text, row) => (ignored.has(row) ? (text.match(/\b[a-z]\(\)/g) ?? []) : []));
+}
+
+describe("countedHints, against ast-v8-to-istanbul", () => {
+  it.each([
+    "a(); // see v8 ignore next 1\nb();\nc();\n",
+    "a();\n// TODO: c8 ignore next 2 -- why\nb();\nc();\nd();\n",
+    "a(); // legacy istanbul ignore next 2\nb();\nc();\nd();\n",
+    "a(); // see node:coverage  ignore\tnext  1\nb();\nc();\n",
+    // Nothing has to stand in front of the tool's name.
+    "a(); // env8 ignore next 2\nb();\nc();\nd();\n",
+    // The row of the hint counts as well, alone where the count is zero.
+    "a(); // see v8 ignore next 0\nb();\n",
+    // The first hint of a row hides the others on it.
+    "a(); /* see v8 ignore next 1 */ /* and v8 ignore next 3 */\nb();\nc();\nd();\n",
+    // A string holds a hint as well as a comment does.
+    'x = "v8 ignore next 1";\na();\nb();\n',
+    // A lone CR and a U+2028 end no row, and a count can reach past the end.
+    "a(); // see v8 ignore next 2\rb();\nc();\nd();\ne();\n",
+    "a(); /* see v8 ignore\u2028next 1 */\nb();\nc();\n",
+    "a(); // see v8 ignore next 1\r\nb();\r\nc();\r\n",
+    "a(); // see v8 ignore next 9\nb();\n",
+  ])("finds the rows Vitest's v8 provider ignores in %j", async (source) => {
+    expect(callsOnCountedRows(source)).toEqual(await callsIgnoredByVitest(source));
+    expect(callsOnCountedRows(source)).not.toEqual([]);
+  });
+
+  it.each([
+    "a(); // see v8 ignore next\nb();\n",
+    "a(); // see v8 ignore next 2x\nb();\nc();\n",
+    "a(); // see v8 ignore next 2_\nb();\nc();\n",
+    "a(); // see V8 ignore next 2\nb();\nc();\n",
+    "a(); // see v8 ignore nextt 2\nb();\nc();\n",
+    "a(); // see v8 ignoring next 2\nb();\nc();\n",
+    // The words of a hint stand on one row.
+    "a(); /* see v8 ignore next\n2 */\nb();\nc();\n",
+    "a(); /* see v8 ignore\r\nnext 2 */\nb();\nc();\n",
+  ])("finds no hint with a count where the provider reads none, in %j", async (source) => {
+    expect(countedHints(source)).toEqual([]);
+    expect(await callsIgnoredByVitest(source)).toEqual([]);
+  });
+
+  it("reports where each hint stands and the rows it counts", () => {
+    expect(countedHints("a(); // see v8 ignore next 2\n/* istanbul ignore next 10 */ b();\n")).toEqual([
+      { offset: 12, rows: 2 },
+      { offset: 32, rows: 10 },
+    ]);
   });
 });
 

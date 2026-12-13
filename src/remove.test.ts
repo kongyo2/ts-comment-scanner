@@ -1485,13 +1485,15 @@ describe("removeComments around the coverage hints Vitest's providers read", () 
     // `if` and `else` forms, and apply them to a node wherever its line is.
     const inBlock = "/* istanbul ignore if */ if (!scope) {\n  // never happens\n  return;\n}\n";
     const elseForm = "/* v8 ignore else */ if (x) {\n  // note\n  a();\n} else {\n  b();\n}\n";
-    const counted = "/* istanbul ignore next 2 */\nf();\n// gone\ng();\n";
     const trailing = "/* istanbul ignore next */ // why\n// gone\nfoo();\n";
 
     expect(removeComments(inBlock).code).toBe("/* istanbul ignore if */ if (!scope) {\n  return;\n}\n");
     expect(removeComments(elseForm).code).toBe("/* v8 ignore else */ if (x) {\n  a();\n} else {\n  b();\n}\n");
-    expect(removeComments(counted).code).toBe("/* istanbul ignore next 2 */\nf();\ng();\n");
     expect(removeComments(trailing).code).toBe("/* istanbul ignore next */ // why\nfoo();\n");
+    // With a count, ast-v8-to-istanbul 1.1 counts the lines below an istanbul hint too.
+    expect(removeComments("/* istanbul ignore next 2 */\nf();\n// gone\ng();\n").code).toBe(
+      "/* istanbul ignore next 2 */\nf();\n\ng();\n",
+    );
     // c8 and monocart count the line below an `ignore next` of theirs.
     expect(removeComments("/* v8 ignore next */ if (x) {\n  // note\n  a();\n}\n").code).toBe(
       "/* v8 ignore next */ if (x) {\n\n  a();\n}\n",
@@ -1661,6 +1663,54 @@ describe("removeComments between the imports and the code after them", () => {
     expect(removeComments(`${a} /*! legal\n */ export default /* note\n */\n@d class C {}\n`).code).toBe(
       `${a} /*! legal\n */ export default\n\n@d class C {}\n`,
     );
+  });
+
+  it("leaves an empty line in front of a `;` that opens the next statement's line", () => {
+    // Checked against eslint-plugin-import-x 4.20.1: from 4.19.0 on the rule
+    // leaves such a `;` to the statement after it and measures from the token
+    // in front of it, so the comment lines between the two count. Over 17,049
+    // generated sources 1.24.0's removal added a report in 101, and this one
+    // adds none.
+    const bare = 'import { a } from "./a"';
+
+    expect(removeComments(`${bare}\n// note\n;[a].forEach(f);\n`).code).toBe(`${bare}\n\n;[a].forEach(f);\n`);
+    expect(removeComments(`${bare} // why\n// one\n/* two */ ;[a].forEach(f);\n`).code).toBe(
+      `${bare}\n\n;[a].forEach(f);\n`,
+    );
+    expect(removeComments(`${bare}\n/* note\n */ ;[a].forEach(f);\n`).code).toBe(`${bare}\n\n;[a].forEach(f);\n`);
+    expect(removeComments(`const x = require("x")\n/* note\n   more */\n;(function () {})();\n`).code).toBe(
+      `const x = require("x")\n\n;(function () {})();\n`,
+    );
+    expect(removeComments(`${bare}\n// note\n;@d export class C {}\n`).code).toBe(`${bare}\n\n;@d export class C {}\n`);
+  });
+
+  it("leaves an empty line in front of a `;` that ends a statement nested in the one holding the require", () => {
+    // The rule takes the last token of the whole statement, whichever
+    // statement in it the `;` ends. Checked against eslint-plugin-import-x
+    // 4.20.1.
+    expect(removeComments(`if (c) require("x")\n// note\n;[1].forEach(f)\n`).code).toBe(
+      `if (c) require("x")\n\n;[1].forEach(f)\n`,
+    );
+    expect(removeComments(`l: require("x") // why\n/* note */\n;(function () {})()\n`).code).toBe(
+      `l: require("x")\n\n;(function () {})()\n`,
+    );
+  });
+
+  it("removes the comments after a require that no `;` ends", () => {
+    expect(removeComments(`const x = require("x") // why\nf(x) // note\n`).code).toBe(`const x = require("x")\nf(x)\n`);
+    expect(removeComments(`require("x")\n// note\nf()\n`).code).toBe(`require("x")\n\nf()\n`);
+    expect(removeComments(`let { a, b } = require("x")\n\n// note\nfunction f() {}\n`).code).toBe(
+      `let { a, b } = require("x")\n\nfunction f() {}\n`,
+    );
+  });
+
+  it("leaves none in front of a `;` the rule gives to the import", () => {
+    const bare = 'import { a } from "./a"';
+
+    // The statement starts below the `;`, which ends the import then.
+    expect(removeComments(`${bare}\n// note\n; // why\n[a].forEach(f);\n`).code).toBe(`${bare}\n;\n[a].forEach(f);\n`);
+    // One line down was not enough before either.
+    expect(removeComments(`${bare} // note\n;[a].forEach(f);\n`).code).toBe(`${bare}\n;[a].forEach(f);\n`);
   });
 
   it("adds no empty line where a blank line stays", () => {

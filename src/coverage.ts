@@ -11,10 +11,13 @@ import type { CommentKind } from "./types.js";
  *   template too.
  * - monocart-coverage-reports reads the comments themselves, on lines that
  *   every ECMAScript line terminator ends.
+ * - ast-v8-to-istanbul, Vitest's v8 provider, searches the text row by row
+ *   as well, from 1.1.0 on, for a hint with a count behind it, after any
+ *   other text on the row (see countedHints).
  *
- * istanbul and ast-v8-to-istanbul, Vitest's providers, apply the hint to the
- * node after it instead, whatever count follows — ast-v8-to-istanbul only to
- * the node that starts at the very token after the comment (see hintsNextNode).
+ * istanbul and ast-v8-to-istanbul, Vitest's providers, also apply the hint to
+ * the node after it, whatever count follows — ast-v8-to-istanbul only to the
+ * node that starts at the very token after the comment (see hintsNextNode).
  */
 
 // The text v8-to-istanbul looks for in a row; the form Node reads opens with it too.
@@ -52,6 +55,39 @@ export function textHints(source: string): TextHint[] {
     });
   }
   return hints;
+}
+
+// What ast-v8-to-istanbul looks for in a row (`getIgnoredLines` in its
+// ignore-hints.ts): the tool, `ignore`, `next` and a count, with whitespace
+// between them that no line feed ends a row in — a lone CR and U+2028 end
+// none — and no word character behind the count. Nothing has to stand in
+// front of the tool's name, not even a word boundary.
+const BLANKS_IN_ROW = String.raw`(?:[^\S\r\n]|\r(?!\n))+`;
+const COUNTED_HINT = new RegExp(
+  String.raw`(?:istanbul|[cv]8|node:coverage)${BLANKS_IN_ROW}ignore${BLANKS_IN_ROW}next${BLANKS_IN_ROW}(\d+)(?=\W|$)`,
+  "g",
+);
+
+/** An `ignore next` hint with a count in the text of a file, as ast-v8-to-istanbul finds it. */
+export interface CountedHint {
+  /** Where the hint's tool name stands. */
+  offset: number;
+  /** The rows below its own that the hint counts. */
+  rows: number;
+}
+
+/**
+ * The `ignore next` hints with a count that ast-v8-to-istanbul, from 1.1.0
+ * on, finds in the text: in a comment, after any other text on its row, and
+ * in a string or a template too. It leaves the nodes that start on the row
+ * of such a hint, or on one of the rows the hint counts below it, out of the
+ * report, on top of the node the hint is for where it opens its comment.
+ * Read row by row, the first hint or range hint of a row hides the others
+ * on it; every one is given here, as each could be the first once the
+ * comments in front of it are gone.
+ */
+export function countedHints(source: string): CountedHint[] {
+  return Array.from(source.matchAll(COUNTED_HINT), (match) => ({ offset: match.index, rows: Number(match[1]) }));
 }
 
 /**

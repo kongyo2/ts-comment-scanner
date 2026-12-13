@@ -5,12 +5,13 @@ import type { CommentKind } from "./types.js";
 interface DirectiveRule {
   pattern: RegExp;
   /**
-   * Fixed name, or derive it from the match — returning undefined rejects the
-   * match, for checks a single regex cannot express, and a list reports every
-   * directive the match carries (a docblock can hold several pragmas).
+   * Fixed name, or derive it from the match, and from the comment's text
+   * where the tool looks beyond what matched — returning undefined rejects
+   * the match, for checks a single regex cannot express, and a list reports
+   * every directive the match carries (a docblock can hold several pragmas).
    * Defaults to the full matched text.
    */
-  name?: string | ((match: RegExpExecArray) => string | readonly string[] | undefined);
+  name?: string | ((match: RegExpExecArray, text: string) => string | readonly string[] | undefined);
   blockOnly?: boolean;
   /** Only match line comments (e.g. JetBrains suppressions in JS/TS). */
   lineOnly?: boolean;
@@ -61,6 +62,13 @@ interface DirectiveRule {
    * belongs to the rule rather than to the name.
    */
   firstCommentOnly?: boolean;
+  /**
+   * The match also counts behind the parentheses that open the file, where a
+   * formatter that drops them before it reads the comments finds the file's
+   * leading ones (see DirectivePlacement.pastOpeningParens), for a pragma
+   * that counts nowhere else below the header.
+   */
+  pastOpeningParens?: boolean;
 }
 
 // stylelint's configuration commands, compared verbatim (as in its
@@ -82,9 +90,76 @@ function stylelintDirective(token: string): string | undefined {
   return STYLELINT_COMMANDS.has(command) ? `${STYLELINT_MARKER}${command}` : undefined;
 }
 
+// The whitespace Rust's `trim_start` takes off a text: JavaScript's, and the next-line character.
+const LEADING_BLANKS = /^[\s\u0085]+/;
+
+/**
+ * Whether Biome reads what follows the keyword on a suppression line as
+ * naming the `format` category (`parse_suppression_line` in its
+ * biome_suppression crate): categories that whitespace holds apart, each
+ * with a value in parentheses behind it or without one, up to a colon, and a
+ * reason behind the colon. Without the colon or the reason the line is no
+ * suppression, and neither is one whose categories a whitespace character
+ * outside ASCII holds apart: Biome 2.6.10 on rejects it, and the releases
+ * before fail on it.
+ */
+function namesFormatCategory(categories: string): boolean {
+  let format = false;
+  let line = categories.replace(LEADING_BLANKS, "");
+  for (;;) {
+    const separator = line.search(/[:(\s\u0085]/);
+    if (separator === -1) return false;
+    const mark = line[separator] as string;
+    format ||= line.slice(0, separator) === "format";
+    let rest = line.slice(separator + 1);
+    if (mark === ":") return format && rest.replace(LEADING_BLANKS, "") !== "";
+    if (mark === "(") {
+      // A value needs a category in front of it, and its closing parenthesis.
+      const close = rest.indexOf(")");
+      if (separator === 0 || close === -1) return false;
+      rest = rest.slice(close + 1);
+    } else if (mark > "\x7f") {
+      return false;
+    }
+    line = rest.replace(LEADING_BLANKS, "");
+  }
+}
+
+// What Biome takes off behind its keyword, in this order, each in capitals
+// and then in small letters. The last one it finds names the kind.
+const BIOME_KINDS = ["-all", "-start", "-end"] as const;
+
+/**
+ * The suppression Biome reads from a comment line that opens with its
+ * keyword — in any case, and with `_` for the `-`: `/biome[-_]ignore/i`, as
+ * `parse_suppression_comment_with_line_prefix` in its biome_suppression
+ * crate puts it — given what follows the keyword on the line: the name of
+ * its kind, and what follows the kind. Biome then looks that name up in the
+ * whole comment, spelled as it is here (`base.find(kind.as_str())`), and
+ * reads no suppression from a comment without it. So `BIOME_IGNORE` alone
+ * suppresses nothing, and does in a comment that goes on to mention
+ * `biome-ignore`.
+ */
+function biomeSuppression(behindKeyword: string, text: string): { name: string; categories: string } | undefined {
+  let kind = "";
+  let categories = behindKeyword;
+  for (const suffix of BIOME_KINDS) {
+    for (const spelling of [suffix.toUpperCase(), suffix]) {
+      if (!categories.startsWith(spelling)) continue;
+      kind = suffix;
+      categories = categories.slice(spelling.length);
+    }
+  }
+  const name = `biome-ignore${kind}`;
+  return text.includes(name) ? { name, categories } : undefined;
+}
+
 // The comment texts dprint's TypeScript plugin takes for its node pragma: its
 // own default, and the one `deno fmt` configures it with.
 const DPRINT_IGNORE_MARKERS = ["dprint-ignore", "deno-fmt-ignore"] as const;
+
+/** The names of the node pragmas dprint and `deno fmt` read. */
+export const DPRINT_IGNORES: ReadonlySet<string> = new Set(DPRINT_IGNORE_MARKERS);
 
 /**
  * Whether dprint leaves the node after a comment with this value as it is
@@ -230,6 +305,35 @@ const RULES: DirectiveRule[] = [
     name: (match) => `biome-ignore${match[1] ?? ""}`,
     anyLine: true,
   },
+  // Biome takes the keyword in any case, and with `_` for its `-`, where the
+  // comment spells the name of the suppression's kind out somewhere (see
+  // biomeSuppression): the formatter leaves the statement below
+  // `// BIOME-IGNORE format: as biome-ignore does` as written. The kind is
+  // the last of the suffixes it takes off, so `biome-ignore-all-start` opens
+  // a range, in a comment that names `biome-ignore-start` as well. Checked
+  // against Biome 2.6.9 and 2.6.11.
+  {
+    pattern: /^biome[-_]ignore/i,
+    name: (match, text) => biomeSuppression(match.input.slice(match[0].length), text)?.name,
+    anyLine: true,
+  },
+  // Biome's formatter drops the parentheses around an expression before it
+  // reads the comments (`visit_parenthesized` in its syntax_rewriter.rs). So
+  // behind the parentheses that open the file, a `biome-ignore-all` naming
+  // the `format` category leads the file's first token to it, and the whole
+  // file is left as written — where the linter, which reads the tree as it
+  // is written, rejects the same comment as misplaced. Checked against Biome
+  // 2.6.9 and 2.6.11.
+  {
+    pattern: /^biome[-_]ignore/i,
+    name: (match, text) => {
+      const suppression = biomeSuppression(match.input.slice(match[0].length), text);
+      const fileWide = suppression?.name === "biome-ignore-all" && namesFormatCategory(suppression.categories);
+      return fileWide ? "biome-ignore-all" : undefined;
+    },
+    anyLine: true,
+    pastOpeningParens: true,
+  },
   // Rome (Biome's predecessor) used the same line-by-line parser: a
   // case-insensitive keyword with `-` or `_`, then categories (`lint`,
   // `lint/<group>/<rule>`, `format`, `parse`, ...) and a mandatory colon —
@@ -347,8 +451,9 @@ const RULES: DirectiveRule[] = [
   // that consumers can tell the next-node hints (`next`, `if`, `else`) from
   // the file and range ones. Each coverage tool reads them its own way, and
   // a comment counts when one of them reads it. Comments in this file must
-  // never open with a hint, nor spell a range hint out on any line: Vitest's
-  // v8 provider would read them here too and change this file's coverage.
+  // never open with a hint, nor spell a range hint or a hint with a count
+  // out on any line: Vitest's v8 provider would read them here too and
+  // change this file's coverage.
   //
   // ast-v8-to-istanbul (Vitest's v8 provider) cuts `/**` or `/*`, then a
   // `//`, off the comment and wants the tool, `ignore` and a mode at the
@@ -394,6 +499,18 @@ const RULES: DirectiveRule[] = [
   {
     pattern:
       /(?:(istanbul)(?:[^\S\r\n]|\r(?!\n))+ignore(?:[^\S\r\n]|\r(?!\n))+(start|stop)|([cv]8|node:coverage)(?:[^\S\r\n]|\r(?!\n))+ignore(?:[^\S\r\n]|\r(?!\n))+(start|stop)(?=\W|$))/,
+    rawText: true,
+    name: coverageName,
+  },
+  // From 1.1.0 on, ast-v8-to-istanbul finds an `ignore next` hint with a
+  // count the same way, after any other text on a line, and leaves the nodes
+  // that start on the hint's line or on one of that many lines below it out
+  // of the report (see countedHints in coverage.ts). So a hint with a count
+  // that follows other words is one to it, and so is an istanbul one, whose
+  // count no other tool reads.
+  {
+    pattern:
+      /(istanbul|[cv]8|node:coverage)(?:[^\S\r\n]|\r(?!\n))+ignore(?:[^\S\r\n]|\r(?!\n))+(next)(?:[^\S\r\n]|\r(?!\n))+\d+(?=\W|$)/,
     rawText: true,
     name: coverageName,
   },
@@ -750,6 +867,14 @@ export interface DirectivePlacement {
    */
   fileStart: boolean;
   /**
+   * The comment starts behind nothing but the parentheses that open the file
+   * and that Biome's formatter drops before it reads the comments: in front
+   * of the first token of the file as that formatter prints it, where it
+   * reads a file-wide suppression (see startPastDroppedParens). Left out, the
+   * comment is assumed not to.
+   */
+  pastOpeningParens?: boolean;
+  /**
    * The comment sits where ast-grep's suppression comment applies to the
    * whole file: it opens tree-sitter's first row (nothing but whitespace
    * before it) and whatever follows it starts two or more rows further down,
@@ -999,17 +1124,20 @@ export function directiveNames(kind: CommentKind, text: string, placement?: Dire
 
 /**
  * A rule's directive name, whether its match opens the comment rather than
- * following other text, and whether the rule only counts in the file's
- * first comment.
+ * following other text, whether the rule only counts in the file's first
+ * comment, and whether it also counts behind the parentheses that open the
+ * file.
  */
 interface RuleMatch {
   name: string;
   opening: boolean;
   firstCommentOnly: boolean;
+  pastOpeningParens: boolean;
 }
 
 function isMatchActiveAt(match: RuleMatch, placement: DirectivePlacement): boolean {
-  return isActiveAt(match.name, placement) && (!match.firstCommentOnly || placement.firstComment);
+  const active = isActiveAt(match.name, placement) || (match.pastOpeningParens && placement.pastOpeningParens === true);
+  return active && (!match.firstCommentOnly || placement.firstComment);
 }
 
 function* ruleMatches(kind: CommentKind, text: string): Generator<RuleMatch> {
@@ -1045,10 +1173,13 @@ function* ruleMatches(kind: CommentKind, text: string): Generator<RuleMatch> {
       const rawIndex = rule.rawText === true ? match.index : rule.value === true ? match.index + 2 : undefined;
       const opening = rawIndex === undefined ? index === 0 && match.index === 0 : rawIndex <= contentStart;
       const name =
-        typeof rule.name === "string" ? rule.name : typeof rule.name === "function" ? rule.name(match) : match[0];
+        typeof rule.name === "string" ? rule.name : typeof rule.name === "function" ? rule.name(match, text) : match[0];
       if (name === undefined) continue;
-      const firstCommentOnly = rule.firstCommentOnly === true;
-      for (const each of typeof name === "string" ? [name] : name) yield { name: each, opening, firstCommentOnly };
+      const gates = {
+        firstCommentOnly: rule.firstCommentOnly === true,
+        pastOpeningParens: rule.pastOpeningParens === true,
+      };
+      for (const each of typeof name === "string" ? [name] : name) yield { name: each, opening, ...gates };
     }
   }
 }

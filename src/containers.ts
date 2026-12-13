@@ -16,6 +16,8 @@ export interface Container extends Range {
   suspect: boolean;
   /** The comment-only container right after it among the siblings, if any. */
   next: Container | undefined;
+  /** The stretch of siblings dprint looks back over for an ignore comment that it stands in (see JsxContainer). */
+  chain: number;
   comments: Comment[];
   mode: ContainerMode;
   /** What `{" "}` would replace, when the container shares its line and is held off by spaces. */
@@ -35,6 +37,7 @@ export function attachContainers(
       segment: layout.segment,
       suspect: layout.suspect,
       next: undefined,
+      chain: layout.chain,
       comments: rangesWithin(comments, layout),
       mode: "drop",
       spaceRange: spaceRange(source, layout),

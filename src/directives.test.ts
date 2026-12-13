@@ -1083,6 +1083,109 @@ describe("detectDirective against the current tool sources", () => {
     expect(detectDirective("line", "// mention of biome-ignore")).toBeUndefined();
   });
 
+  describe("with Biome's keyword in another spelling", () => {
+    // Biome takes the keyword in any case, and with `_` for its `-`, and then
+    // looks the name of the suppression's kind up in the whole comment.
+    // Checked against the formatter and the linter of Biome 2.6.9 and 2.6.11,
+    // over 10,800 and 10,480 comments: each reads a suppression from every
+    // comment named here, and from no comment left unnamed.
+    it.each([
+      ["// BIOME-IGNORE format: as biome-ignore does", "biome-ignore"],
+      ["// Biome_Ignore lint: see biome-ignore", "biome-ignore"],
+      ["/* see biome-ignore\n * bIoMe_iGnOrE format: aligned\n */", "biome-ignore"],
+      ["// BIOME-IGNORE-ALL format: biome-ignore-all", "biome-ignore-all"],
+      ["// biome_ignore-all lint: generated, see biome-ignore-all", "biome-ignore-all"],
+      ["// BIOME-IGNORE-START lint: biome-ignore-start", "biome-ignore-start"],
+      ["// biome_ignore-END lint: biome-ignore-end", "biome-ignore-end"],
+      // The suffixes come off in order, each in capitals and then in small
+      // letters, and the last one names the kind.
+      ["// BIOME-IGNORE-ALL-all-START-end lint: biome-ignore-end", "biome-ignore-end"],
+      ["// BIOME_IGNORE-all-START lint: biome-ignore-start", "biome-ignore-start"],
+      // A suffix in another case is the start of the categories, which Biome
+      // reports as it reports any it cannot parse.
+      ["// BIOME-IGNORE-All lint: biome-ignore", "biome-ignore"],
+    ])("names %j for the kind Biome reads", (comment, name) => {
+      expect(detectDirective(comment.startsWith("//") ? "line" : "block", comment)).toBe(name);
+    });
+
+    it.each([
+      // The comment has to spell the kind's own name out.
+      "// BIOME-IGNORE format: aligned",
+      "// biome_ignore format: aligned",
+      "// BIOME-IGNORE format: aligned, BIOME-IGNORE",
+      "// BIOME-IGNORE-ALL format: see biome-ignore",
+      "// BIOME-IGNORE-START lint: biome-ignore-all",
+      // The keyword has to open a line.
+      "// see BIOME-IGNORE format: biome-ignore",
+      "// biome ignore format: biome-ignore",
+      "/* note BIOME-IGNORE format: aligned\n * see biome-ignore */",
+    ])("leaves %j an ordinary comment", (comment) => {
+      expect(detectDirective(comment.startsWith("//") ? "line" : "block", comment)).toBeUndefined();
+    });
+
+    it("names the range a line opens where it takes more than one suffix off", () => {
+      // Behind the file's first token a file-wide suppression is misplaced,
+      // and the start of a range is not.
+      const behindCode = { header: false, firstComment: false, fileStart: false };
+
+      expect(detectDirective("line", "// biome-ignore-all-start lint: biome-ignore-start", behindCode)).toBe(
+        "biome-ignore-start",
+      );
+      expect(detectDirective("line", "// biome-ignore-all-start lint: generated", behindCode)).toBeUndefined();
+      expect(detectDirective("line", "// BIOME-IGNORE-ALL lint: biome-ignore-all", behindCode)).toBeUndefined();
+    });
+  });
+
+  describe("behind the parentheses that open the file, where Biome's formatter reads a file-wide suppression", () => {
+    const pastParens = { header: false, firstComment: true, fileStart: false, pastOpeningParens: true };
+
+    it.each([
+      "// biome-ignore-all format: generated",
+      "/* biome-ignore-all format: generated */",
+      "/**\n * biome-ignore-all format: generated\n */",
+      "/* note\n biome-ignore-all format: generated */",
+      "// biome-ignore-all lint format: generated",
+      "// biome-ignore-all format lint/suspicious/noDebugger: generated",
+      "// biome-ignore-all lint(a b) format(c): generated",
+      "// biome-ignore-all format(a:b): generated",
+      "// biome-ignore-allformat:generated",
+      "// biome-ignore-all\tlint\tformat : generated",
+      // In another spelling, where the comment names the kind as well.
+      "// BIOME_IGNORE-ALL format: as biome-ignore-all does",
+    ])("names %j, which names the format category", (comment) => {
+      expect(detectDirective(comment.startsWith("//") ? "line" : "block", comment, pastParens)).toBe(
+        "biome-ignore-all",
+      );
+    });
+
+    it.each([
+      // The linter rejects a file-wide suppression there, and reads the tree as written.
+      "// biome-ignore-all lint: generated",
+      "// biome-ignore-all lint/suspicious/noDebugger: generated",
+      // No suppression to Biome: no colon, no reason, no category of that name.
+      "// biome-ignore-all format",
+      "// biome-ignore-all format:",
+      "// biome-ignore-all format: \u0085",
+      "// biome-ignore-all formats: generated",
+      "// biome-ignore-all: format",
+      // A value needs a category in front of it, and a closing parenthesis.
+      "// biome-ignore-all (a) format: generated",
+      "// biome-ignore-all format(a: generated",
+      // No release takes a whitespace character outside ASCII for a separator.
+      "// biome-ignore-all lint\u00a0format: generated",
+      "// biome-ignore-all format\u0085: generated",
+      // The last suffix names the kind: the start of a range, which the formatter does not read.
+      "// biome-ignore-all-start format: generated",
+      "// BIOME-IGNORE-ALL format: generated",
+    ])("leaves %j an ordinary comment", (comment) => {
+      expect(detectDirective("line", comment, pastParens)).toBeUndefined();
+    });
+
+    it("names a suppression of one node wherever it stands", () => {
+      expect(detectDirective("line", "// biome-ignore format: aligned", pastParens)).toBe("biome-ignore");
+    });
+  });
+
   it("accepts Rome's category paths", () => {
     expect(detectDirective("line", "// rome-ignore lint/suspicious/noDebugger: reason")).toBe("rome-ignore");
     expect(detectDirective("line", "// rome-ignore lint/correctness format: reason")).toBe("rome-ignore");
@@ -1147,6 +1250,23 @@ describe("detectDirective against the current tool sources", () => {
     expect(detectDirective("line", "// legacy istanbul ignore start -- whole block")).toBe("istanbul-ignore-start");
     expect(detectDirective("line", "// legacy node:coverage ignore stop")).toBe("node:coverage-ignore-stop");
     expect(detectDirective("line", "// prose v8 ignore startup")).toBeUndefined();
+  });
+
+  it("finds the hints with a count that ast-v8-to-istanbul 1.1 reads after any text", () => {
+    expect(detectDirective("line", "// see v8 ignore next 2")).toBe("v8-ignore-next");
+    expect(detectDirective("block", "/* legacy: istanbul ignore next 3 -- why */")).toBe("istanbul-ignore-next");
+    expect(detectDirective("line", "// TODO node:coverage ignore next 1")).toBe("node:coverage-ignore");
+    expect(detectDirective("block", "/* a\n * b c8 ignore\tnext  10 */")).toBe("c8-ignore-next");
+    // Nothing has to stand in front of the tool's name, and a lone CR ends no line.
+    expect(detectDirective("line", "// env8 ignore next 2")).toBe("v8-ignore-next");
+    expect(detectDirective("block", "/* see v8 ignore\rnext 2 */")).toBe("v8-ignore-next");
+    // Without a count, or with one a word character follows, the words are prose.
+    expect(detectDirective("line", "// see v8 ignore next")).toBeUndefined();
+    expect(detectDirective("line", "// see v8 ignore next 2x")).toBeUndefined();
+    expect(detectDirective("line", "// we ignore next 3 legacy calls")).toBeUndefined();
+    // So are they across lines.
+    expect(detectDirective("block", "/* see v8 ignore next\n2 */")).toBeUndefined();
+    expect(detectDirective("block", "/* see v8 ignore\r\nnext 2 */")).toBeUndefined();
   });
 
   it("names node:coverage ranges apart from Node's counted next-line pragma", () => {

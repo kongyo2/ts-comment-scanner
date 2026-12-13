@@ -1,7 +1,7 @@
 import { astGrepReach, rowStartOffsets, type AstGrepReach, type PrecedingNode } from "./astgrep.js";
 import { commentsOf, removalUnits, type Container, type RemovalUnit } from "./containers.js";
-import { hintsNextNode, monocartLines, opensRow, textHints } from "./coverage.js";
-import { carriesAstGrepSuppression } from "./directives.js";
+import { countedHints, hintsNextNode, monocartLines, opensRow, textHints } from "./coverage.js";
+import { DPRINT_IGNORES, carriesAstGrepSuppression } from "./directives.js";
 import { commentsAround, deciders, opensLineWithItsRun, tiedBehind, type LineRuns } from "./formatters.js";
 import {
   LINE_TERMINATOR,
@@ -15,6 +15,7 @@ import {
   touchesLineEdge,
 } from "./lines.js";
 import { byStart, firstIndexAtOrAfter, rangeAt, rangesWithin, type Range } from "./ranges.js";
+import type { HoistSite } from "./scanner.js";
 import type { Comment } from "./types.js";
 
 /** What the shields read of a source besides its text. */
@@ -35,8 +36,12 @@ export interface ShieldContext {
   casts: ReadonlySet<Comment>;
   /** The stretch between the code around a comment (see SourceAnalysis). */
   stretch: (comment: Comment) => Range;
+  /** Where the union and intersection types start (see SourceAnalysis). */
+  unionStarts: ReadonlySet<number>;
   /** The stretch behind a comment across which Biome holds it back (see SourceAnalysis). */
   heldBack: (comment: Comment) => Range;
+  /** The place a comment stands in where oxfmt takes comments out of the code (see SourceAnalysis). */
+  hoistSite: (comment: Comment) => HoistSite | undefined;
   /** Where the switch statements reading a `no default` comment from the comment's place end (see SourceAnalysis). */
   switchEnds: (comment: Comment) => number[];
 }
@@ -67,6 +72,24 @@ interface Gap extends Range {
 }
 
 /**
+ * The comments in front of a suppression at a place where oxfmt takes the
+ * comments that open their line out of the code (see HoistSite in
+ * scanner.ts), as far as they decide whether the suppression goes with
+ * them (see settleHoist).
+ */
+interface Hoist {
+  /**
+   * The comments oxfmt reads there in front of the suppression: the first
+   * that it leaves in place ends the ones it takes out.
+   */
+  inFront: readonly Comment[];
+  /** Where the left side of a loop ends, in front of which a comment is left in place; -1 where no comment is. */
+  leftEnd: number;
+  /** The comment in front of those that ends the ones trailing what a default is for, where one does. */
+  trailing: Comment | undefined;
+}
+
+/**
  * A directive whose reach depends on what stands in front of it on its row:
  * the tool applies it to the lines `from` to `to` (1-based) when `reaches`
  * accepts the text between the row's start and the directive.
@@ -93,8 +116,9 @@ interface Front {
  * Only a comment-only JSX container that would join such a line keeps its
  * comments, as a line break in its place would change what the element
  * renders. To the tools that only a line feed ends a line for (oxlint,
- * Semgrep, ast-grep, c8, Node's test runner), a directive reaches rows that
- * can run over several of those lines, and their lines are shielded as well.
+ * Semgrep, ast-grep, c8, Node's test runner, ast-v8-to-istanbul), a directive
+ * reaches rows that can run over several of those lines, and their lines are
+ * shielded as well.
  *
  * Other directives are read with the comments around them, and there a
  * comment has to stay:
@@ -113,12 +137,18 @@ interface Front {
  *   would leave a line break next to it (see PLACED_BY_LINE), or one right
  *   beside it that keeps it from an end of its line (see
  *   PLACED_BY_NEIGHBOURS);
+ * - in front of such a suppression in the head of a for-in or for-of
+ *   statement, or in front of a default, the comment that ends the ones
+ *   oxfmt takes out and prints in front of the code (see settleHoist);
  * - between the two nodes such a suppression stands between, where a
  *   formatter reads the comments there one after another, or reads on from
  *   the suppression past the tokens behind it, a comment that decides which
  *   of the nodes the suppression belongs to (see deciders, settleTie);
  * - behind a `no default` comment, the last comment up to the end of its
  *   switch, which oxlint would take for that comment otherwise;
+ * - in front of a union or intersection type, the block comment on the
+ *   type's line that makes dprint leave a pragma in front of the token before
+ *   the type to the type's first member;
  * - a JSX comment container right after a directive in a container
  *   (`{/* prettier-ignore *​/}`, which applies to the next sibling);
  * - the last JSDoc comment of a node in JavaScript, where an earlier one
@@ -177,12 +207,16 @@ export function shieldDirectives(
    * of its statement, where one of them shares its line with what precedes it.
    */
   const lineSharers: Comment[][] = [];
+  /** The suppressions that a comment keeps oxfmt from taking out of the code (see Hoist). */
+  const hoists: Hoist[] = [];
   const rowTails: Range[] = [];
   const shadows = new Set<Comment>();
   const astGrepReaches: AstGrepReach[] = [];
   const processed = new Set<Comment>();
   // The hints c8 and Node find in the text, until the comment holding one is known to stay.
   let pendingHints = source.includes("ignore next") ? textHints(source) : [];
+  // The hints with a count that ast-v8-to-istanbul finds there, likewise.
+  let pendingCounts = source.includes("ignore") ? countedHints(source) : [];
   // Where a comment tsc reads a suppression from ends: tsc stops there on its
   // way up from a diagnostic, as it does at a line it cannot step over.
   const suppressions = new Map<number, Comment[]>();
@@ -237,6 +271,17 @@ export function shieldDirectives(
     const offsets = rowOffsets();
     const start = offsets[from];
     if (start !== undefined) shieldLines(lineOf(start), lineOf((offsets[to + 1] ?? source.length) - 1));
+  };
+
+  /** Where the code in front of the offset ends, past the comments and the blanks between the two. */
+  const codeEndBefore = (offset: number): number => {
+    let index = offset;
+    for (;;) {
+      while (index > 0 && isBlank(source[index - 1] as string)) index -= 1;
+      const comment = rangeAt(context.comments, index - 1);
+      if (comment === undefined) return index;
+      index = comment.start;
+    }
   };
 
   /** Whether a comment that is still to be removed stands within the span. */
@@ -305,6 +350,24 @@ export function shieldDirectives(
     }
     if (PLACED_BY_NEIGHBOURS.has(directive)) {
       placedByNeighbours.add(comment);
+      // Between the two sides of a for-in or for-of head, and between a
+      // binding or a parameter and its default, oxfmt takes the comments
+      // that open their line out and prints them in front of the statement
+      // or the element — a suppression among them then suppresses nothing.
+      // The first comment it leaves in place ends them, and keeps the ones
+      // behind it where they are: a suppression among those leaves the code
+      // behind it as written.
+      const site = context.hoistSite(comment);
+      if (site !== undefined) {
+        const hoist = hoistInFront(
+          rangesWithin(context.comments, { start: site.start, end: comment.start }),
+          site.leftEnd,
+        );
+        if (hoist !== undefined) {
+          hoists.push(hoist);
+          added = true;
+        }
+      }
       // oxfmt takes the last comment in front of the `;` that ends a statement
       // for the statement's suppression: the comments from this one up to
       // such a `;` keep it from being that one, and the last of them stays.
@@ -319,6 +382,27 @@ export function shieldDirectives(
         if (opensItsLine(source, comment) && upToSemicolon.some((other) => !opensItsLine(source, other))) {
           lineSharers.push(upToSemicolon);
         }
+        added = true;
+      }
+    }
+    if (DPRINT_IGNORES.has(directive)) {
+      // dprint leaves the comments right in front of a union or intersection
+      // type to the type's first member where a block comment among them
+      // starts on the line the type starts on, and a pragma in front of the
+      // token before the type goes to that member with them. Without such a
+      // comment the pragma is the type's, all of which is then left as
+      // written. That comment is the last one in front of the type, and stays.
+      const { end } = context.stretch(comment);
+      const start = codeEndBefore(end);
+      const last = context.comments[firstIndexAtOrAfter(context.comments, end, (other) => other.start) - 1] as Comment;
+      const owned =
+        context.unionStarts.has(end) &&
+        comment.end <= start &&
+        last.start >= start &&
+        last.kind === "block" &&
+        !source.slice(last.start, end).includes("\n");
+      if (owned) {
+        gaps.push({ start, end, stays: "last", line: comment.endLine });
         added = true;
       }
     }
@@ -465,6 +549,15 @@ export function shieldDirectives(
       }
       return false;
     });
+    // ast-v8-to-istanbul leaves out the nodes that start on the row of a hint
+    // with a count, wherever on it the hint stands, or on one of the rows the
+    // hint counts below it.
+    pendingCounts = pendingCounts.filter((hint) => {
+      if (removalAt(hint.offset) !== undefined) return true;
+      const row = lineIndexAt(rowOffsets(), hint.offset);
+      shieldRows(row, row + hint.rows);
+      return false;
+    });
     return added;
   };
 
@@ -569,6 +662,44 @@ export function shieldDirectives(
   };
 
   /**
+   * What the comments at a place where oxfmt takes comments out of the code
+   * (see Hoist) decide for a suppression behind them, if anything. In a loop
+   * head oxfmt reads every comment from the statement's start on, and leaves
+   * one in front of the end of the left side in place. In front of a
+   * default it has printed the comments trailing what the default is for by
+   * then: the ones up to the first that opens its line, or through the first
+   * that ends its line (see deciders in formatters.ts).
+   */
+  const hoistInFront = (comments: readonly Comment[], leftEnd: number | undefined): Hoist | undefined => {
+    let inFront = comments;
+    let trailing: Comment | undefined;
+    if (leftEnd === undefined) {
+      const touched = comments.findIndex((other) => touchesLineEdge(source, other));
+      if (touched === -1) return undefined;
+      trailing = comments[touched] as Comment;
+      inFront = comments.slice(opensItsLine(source, trailing) ? touched : touched + 1);
+    }
+    const stays = (other: Comment): boolean => other.start <= (leftEnd ?? -1) || !opensItsLine(source, other);
+    return inFront.some(stays) ? { inFront, leftEnd: leftEnd ?? -1, trailing } : undefined;
+  };
+
+  /**
+   * Keeps the comment that ends what oxfmt takes out of the code in front of
+   * a suppression (see Hoist): the first of the comments in front of it that
+   * stands in front of the end of a loop's left side, or that does not open
+   * its line — with the comment before it, where that is all it shares its
+   * line with, and it would open the line without. In front of a default,
+   * the comment that ends the ones trailing what the default is for stays
+   * too, or the one kept would become one of them.
+   */
+  const settleHoist = ({ inFront, leftEnd, trailing }: Hoist): void => {
+    const at = inFront.findIndex((other) => other.start <= leftEnd || !opensItsLine(source, other));
+    const ending = inFront[at] as Comment;
+    const held = ending.start <= leftEnd || sharesLineWithWhatStays(ending, -1);
+    protect([...inFront.slice(held ? at : at - 1, at + 1), ...(trailing === undefined ? [] : [trailing])]);
+  };
+
+  /**
    * The removals in the run of comments around the given one (see
    * PLACED_BY_LINE), and among the comments it is read with, that would
    * leave a line break in their place (see leavesLineBreak).
@@ -658,6 +789,7 @@ export function shieldDirectives(
     for (const line of blockingLines) protect(lineOpeningGroup(source, unitsOnLine(line)));
     for (const gap of gaps) settleGap(gap);
     for (const sharers of lineSharers) settleSharers(sharers);
+    for (const hoist of hoists) settleHoist(hoist);
     // Where too many suppressions would be read with the same comments, those stay.
     for (const span of crowded) protect(rangesWithin(stillRemoved, span));
     protect([...shadows]);
@@ -987,9 +1119,9 @@ const NEXT_TOKEN_DIRECTIVES = new Set([
 // They go by their names here: Vitest's v8 provider reads a range hint
 // spelled out on any line of this file, and would drop the rest of the file
 // from this project's coverage. So are the coverage hints no tool counts
-// lines for — the `istanbul` ones and the `if` and `else` forms, which
-// istanbul and ast-v8-to-istanbul alone read, and apply to a node wherever
-// its line is (see NEXT_TOKEN_DIRECTIVES).
+// lines for by their name — the `istanbul` ones and the `if` and `else`
+// forms, which istanbul and ast-v8-to-istanbul alone read, and apply to a
+// node wherever its line is (see NEXT_TOKEN_DIRECTIVES).
 const NEXT_LINE_DIRECTIVES = new Set([
   "@ts-ignore",
   "@ts-expect-error",
@@ -1033,10 +1165,12 @@ function isNextLineDirective(name: string): boolean {
 
 // The coverage pragmas a line count after `ignore next` applies to: c8
 // (v8-to-istanbul), Node's test-runner coverage and monocart-coverage-reports
-// count lines, each in its own way (see coverage.ts). istanbul and
-// ast-v8-to-istanbul, Vitest's providers, apply the hint to the next node
-// whatever count follows, so `istanbul ignore next 3` covers one line.
+// count lines, each in its own way (see coverage.ts). ast-v8-to-istanbul,
+// Vitest's v8 provider, counts the rows behind a hint of any tool's, an
+// istanbul one included, which it finds by searching the text (see
+// countedHints); those rows are shielded apart from the names here. The
+// istanbul provider applies a hint to the next node whatever count follows.
 // Everything else — `@ts-expect-error`, `eslint-disable-next-line` and
-// friends — covers exactly one line too, no matter what prose like "we
-// ignore next 3 legacy calls" appears in the reason text.
+// friends — covers exactly one line too, no matter what prose about the
+// calls to "ignore next" appears in the reason text.
 const COUNTED_NEXT_LINE = new Set(["c8-ignore-next", "v8-ignore-next", "node:coverage-ignore"]);

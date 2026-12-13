@@ -1,6 +1,12 @@
 import { isFileWidePosition } from "./astgrep.js";
 import { attachContainers, emptiedBy, mergeContainers, type Container } from "./containers.js";
-import { activePositionalDirectives, bunMarkerOffset, isLegalComment, type DirectivePlacement } from "./directives.js";
+import {
+  DPRINT_IGNORES,
+  activePositionalDirectives,
+  bunMarkerOffset,
+  isLegalComment,
+  type DirectivePlacement,
+} from "./directives.js";
 import type { ImportGroupGap } from "./imports.js";
 import { LINE_TERMINATOR, isBlank, lineIndexAt, lineStartOffsets } from "./lines.js";
 import { byStart, rangesWithin, type Range } from "./ranges.js";
@@ -116,6 +122,7 @@ export function removeComments(source: string, options: RemoveOptions = {}): Rem
   for (const container of containers) {
     for (const comment of container.comments) containerOf.set(comment, container);
   }
+  keepDprintReach(containers, new Set([...kept, ...skipped]), analysis.directives);
   const context: ShieldContext = {
     comments,
     containerOf,
@@ -125,7 +132,9 @@ export function removeComments(source: string, options: RemoveOptions = {}): Rem
     shadows: analysis.shadows,
     casts: analysis.casts,
     stretch: analysis.stretch,
+    unionStarts: analysis.unionStarts,
     heldBack: analysis.heldBack,
+    hoistSite: analysis.hoistSite,
     switchEnds: analysis.switchEnds,
   };
   const search = containerSearch(containers);
@@ -222,6 +231,30 @@ export function removeComments(source: string, options: RemoveOptions = {}): Rem
     kept.push(blocker);
     kept.sort(byStart);
     tidyBlankLines = true;
+  }
+}
+
+/**
+ * Keeps `{" "}` out of the stretch a `dprint-ignore` that stays is read
+ * across. Among JSX children, dprint leaves the child behind a container
+ * holding the pragma as written, past the containers without an expression
+ * and the blank text between the two (see JsxContainer.chain). A container
+ * holding a string would end that stretch, and the child would be formatted,
+ * so a comment-only container behind the pragma goes braces and all, or
+ * keeps its braces where that would change what the element renders.
+ */
+function keepDprintReach(
+  containers: readonly Container[],
+  staying: ReadonlySet<Comment>,
+  directives: ReadonlyMap<Comment, readonly string[]>,
+): void {
+  let reached: number | undefined;
+  for (const container of containers) {
+    if (container.chain === reached) container.spaceRange = undefined;
+    const ignores = container.comments.some(
+      (comment) => staying.has(comment) && directives.get(comment)?.some((name) => DPRINT_IGNORES.has(name)) === true,
+    );
+    if (ignores) reached = container.chain;
   }
 }
 
@@ -328,12 +361,16 @@ function gapHolders(
     const intact =
       gap.splits.every((sorter) => splits.includes(sorter)) && gap.spaced.every((linter) => spaced.includes(linter));
     if (intact) continue;
-    const inGap = rangesWithin(removals, gap);
+    // Where a linter measures from the token in front of the `;` that ends
+    // the statement before the gap, the comments in front of that `;` hold
+    // its lines as well.
+    const span = { start: gap.lead ?? gap.start, end: gap.end };
+    const inGap = rangesWithin(removals, span);
     // An empty line in the gap already starts a group for both sorters and
     // is the empty line both linters want.
     if (inGap.some((comment) => holders.has(comment))) throw unexpectedResult();
     const holder = inGap.findLast(
-      (comment) => comment.endLine > comment.line || LINE_TERMINATOR.test(source.slice(gap.start, comment.start)),
+      (comment) => comment.endLine > comment.line || LINE_TERMINATOR.test(source.slice(span.start, comment.start)),
     );
     if (holder === undefined) throw unexpectedResult();
     found.push(holder);

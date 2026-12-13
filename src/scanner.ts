@@ -2,7 +2,7 @@ import ts from "typescript";
 import { isFileWidePosition, type PrecedingNode } from "./astgrep.js";
 import { bunMarkerOffset, carriesAstGrepSuppression, directiveNames, type DirectivePlacement } from "./directives.js";
 import { stretchBetweenNodes, stretchHeldBack } from "./formatters.js";
-import { importGroupGaps, type ImportGroupGap } from "./imports.js";
+import { importGroupGaps, unparenthesized, type ImportGroupGap } from "./imports.js";
 import { jsxLayout, type JsxLayout } from "./jsx.js";
 import { LINE_BREAK, holdsTwoBreaks } from "./lines.js";
 import { byStart, firstIndexAtOrAfter, rangeAt, type Range } from "./ranges.js";
@@ -76,17 +76,54 @@ export interface SourceAnalysis {
    */
   stretch: (comment: Range) => Range;
   /**
+   * Where the union and intersection types start, a leading `|` or `&`
+   * included: dprint leaves the comments in front of one to the type's first
+   * member where a block comment among them starts on the type's line (see
+   * the dprint pragmas in shields.ts).
+   */
+  unionStarts: ReadonlySet<number>;
+  /**
    * The stretch behind a comment across which Biome holds the comment back
    * before it places it (see stretchHeldBack). Worked out when asked for,
    * like the stretch.
    */
   heldBack: (comment: Range) => Range;
   /**
+   * The place a comment stands in where oxfmt takes comments out and prints
+   * them in front of the code around them, if it stands in one (see
+   * HoistSite). Worked out when asked for: only a suppression oxfmt reads
+   * needs it.
+   */
+  hoistSite: (comment: Range) => HoistSite | undefined;
+  /**
    * Where the switch statements end that oxlint's default-case could read a
    * `no default` comment for at the comment's place (see switchEndsAround).
    * Worked out when asked for: only a `no default` comment needs it.
    */
   switchEnds: (comment: Range) => number[];
+}
+
+/**
+ * A place where oxfmt takes the comments that open their line out of the
+ * code and prints them in front of it (`own_line_comments_before` in its
+ * print/mod.rs and parameters.rs), for a comment that stands in one:
+ *
+ * - the head of a for-in or for-of statement, between the loop's left side
+ *   and the expression on its right. The comments go in front of the
+ *   statement, from the first comment of the statement on, where that one
+ *   stands behind the left side;
+ * - a binding element or a parameter with a default, between what is bound
+ *   and the default. The comments go in front of the element, once the ones
+ *   trailing what is bound are printed with it.
+ *
+ * The parentheses around the expression or the default are no part of it to
+ * oxfmt, and the comments behind them stand in the place as well.
+ */
+export interface HoistSite {
+  /** Where the comments start that oxfmt reads at the place: the statement of a loop, the end of what a default is for. */
+  start: number;
+  /** Where the left side of a loop ends; left out for a default. */
+  leftEnd?: number;
 }
 
 /**
@@ -130,6 +167,8 @@ function emptyCaseGaps(source: string, sourceFile: ts.SourceFile, caseBlock: ts.
   });
 }
 
+const BYTE_ORDER_MARK = 0xfeff;
+
 export function analyzeSource(source: string, options: ScanOptions = {}): SourceAnalysis {
   const javascript = options.javascript === true;
   // tsc reads JavaScript with JSX whatever the extension, and takes
@@ -160,6 +199,7 @@ export function analyzeSource(source: string, options: ScanOptions = {}): Source
   /** The JSDoc comments of every node tsc attaches some to, in document order. */
   const jsDocs: ts.JSDoc[][] = [];
   const emptyCases: EmptyCaseGap[] = [];
+  const unionStarts = new Set<number>();
 
   const collect = (found: readonly ts.CommentRange[] | undefined): void => {
     if (!found) return;
@@ -178,6 +218,7 @@ export function analyzeSource(source: string, options: ScanOptions = {}): Source
     const node = pending.pop() as ts.Node;
     if (ts.isJsxElement(node) || ts.isJsxFragment(node)) jsxParents.push(node);
     if (ts.isCaseBlock(node)) emptyCases.push(...emptyCaseGaps(source, sourceFile, node));
+    if (ts.isUnionTypeNode(node) || ts.isIntersectionTypeNode(node)) unionStarts.add(node.getStart(sourceFile));
     if ((ts.isBlock(node) && node.statements.length === 0) || (ts.isCaseBlock(node) && node.clauses.length === 0)) {
       // A block the parser had to make up, with no opening brace, holds nothing.
       const start = node.getStart(sourceFile);
@@ -232,6 +273,13 @@ export function analyzeSource(source: string, options: ScanOptions = {}): Source
   const firstCommentPos = sorted.length > 0 ? (sorted[0] as ts.CommentRange).pos : -1;
   const bunMarkerPos = bunMarkerOffset(source);
   const emptyFile = holdsNoCode(sourceFile);
+  // Only a file whose first character is a parenthesis, comments aside, has
+  // a place past dropped ones: a shebang or a byte-order mark is the file's
+  // first token to Biome, which no comment behind it leads.
+  const pastParensEnd =
+    source[firstTokenStart] === "(" && shebangEnd === 0 && source.charCodeAt(0) !== BYTE_ORDER_MARK
+      ? startPastDroppedParens(source, sourceFile, tokens, sorted)
+      : firstTokenStart;
   // The token after a comment, past any further comments: no token overlaps
   // a comment, so it is the first one ending at or past the comment's end
   // (the end-of-file token ends at the text's end). Token ends never
@@ -250,6 +298,7 @@ export function analyzeSource(source: string, options: ScanOptions = {}): Source
       header: range.pos < firstTokenStart,
       firstComment: firstComment && /^\s*$/.test(source.slice(shebangEnd, range.pos)),
       fileStart: range.pos === bunMarkerPos,
+      pastOpeningParens: range.pos < pastParensEnd,
       // A comment opening the first row has only whitespace in front of it,
       // so only the first comment needs the check.
       fileWide: firstComment && isFileWidePosition(source, range.pos, range.end),
@@ -337,9 +386,102 @@ export function analyzeSource(source: string, options: ScanOptions = {}): Source
     importGroups: importGroupGaps(source, sourceFile, comments),
     emptyCases: emptyCases.sort(byStart),
     stretch: perGap((comment) => stretchBetweenNodes(sourceFile, tokens, comment)),
+    unionStarts,
     heldBack: perGap((comment) => stretchHeldBack(sourceFile, tokens, comment)),
+    hoistSite: (comment) => hoistSiteAround(sourceFile, tokenAfter(comment.end), comment),
     switchEnds: (comment) => switchEndsAround(sourceFile, tokenAfter(comment.end), comment),
   };
+}
+
+/**
+ * Where the first token starts that Biome's formatter prints of a file that
+ * opens with a parenthesis. The formatter drops the parentheses around an
+ * expression before it reads the comments (`visit_parenthesized` in
+ * biome_js_formatter's syntax_rewriter.rs), so the comments behind the ones
+ * that open the file lead its first token, like those of the header, and a
+ * `biome-ignore-all format` among them leaves the whole file as written.
+ * Where a shebang or a byte-order mark opens the file, that is its first
+ * token, and no comment leads it. Biome keeps the parentheses that a JSDoc
+ * type cast stands in front of, and those around an optional chain that the
+ * code behind them goes on from (see continuesOptionalChain).
+ */
+function startPastDroppedParens(
+  source: string,
+  sourceFile: ts.SourceFile,
+  tokens: readonly ts.Node[],
+  comments: readonly ts.CommentRange[],
+): number {
+  let next = 0;
+  // The end-of-file token, which is no parenthesis, ends the walk at the latest.
+  for (let index = 0; ; index += 1) {
+    const token = tokens[index] as ts.Node;
+    const start = token.getStart(sourceFile);
+    // The comments between the token before this one and it.
+    let cast = false;
+    for (; (comments[next]?.end ?? Infinity) <= start; next += 1) {
+      const { pos, end } = comments[next] as ts.CommentRange;
+      cast ||= castsForBiome(source.slice(pos, end));
+    }
+    const dropped =
+      token.kind === ts.SyntaxKind.OpenParenToken &&
+      ts.isParenthesizedExpression(token.parent) &&
+      !cast &&
+      !continuesOptionalChain(token.parent);
+    if (!dropped) return start;
+  }
+}
+
+/**
+ * Whether the comment is a type cast to Biome (`is_type_comment` in
+ * biome_js_formatter's comments.rs): a `/**` comment one of whose words is
+ * `@type` or `@satisfies`, alone or with the `{` of a type right behind it.
+ */
+function castsForBiome(text: string): boolean {
+  return (
+    text.startsWith("/**") &&
+    text
+      .replace(/^(?:\/\*\*)+/, "")
+      .replace(/(?:\*\/)+$/, "")
+      .split(/\s+/)
+      .some((word) => /^@(?:type|satisfies)(?:\{|$)/.test(word))
+  );
+}
+
+/**
+ * Whether the parentheses hold an optional chain that the code around them
+ * goes on from, so that Biome keeps them (`optional_chain_needs_parens` in
+ * its syntax_rewriter.rs): without them `(a?.b).c` would short-circuit as
+ * `a?.b.c` does. The chain may end in non-null assertions, and what goes on
+ * from it — a member access or a call without a `?.` of its own, a tagged
+ * template — may stand behind further parentheses, non-null assertions and
+ * type arguments. Asked of the parentheses that open the file alone, which
+ * only more of them precede: they hold what is accessed, called or tagged,
+ * never an argument, and no `new` stands in front of them.
+ */
+function continuesOptionalChain(parentheses: ts.ParenthesizedExpression): boolean {
+  if (!isOptionalChainThroughNonNull(parentheses.expression)) return false;
+  let parent = parentheses.parent;
+  while (
+    ts.isNonNullExpression(parent) ||
+    ts.isExpressionWithTypeArguments(parent) ||
+    ts.isParenthesizedExpression(parent)
+  ) {
+    parent = parent.parent;
+  }
+  return ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent) || ts.isCallExpression(parent)
+    ? parent.questionDotToken === undefined
+    : ts.isTaggedTemplateExpression(parent);
+}
+
+/** Whether the expression is an optional chain, one that non-null assertions end or interrupt included. */
+function isOptionalChainThroughNonNull(expression: ts.Expression): boolean {
+  for (let node = expression; ; node = node.expression) {
+    if (ts.isNonNullExpression(node)) continue;
+    if (!ts.isPropertyAccessExpression(node) && !ts.isElementAccessExpression(node) && !ts.isCallExpression(node)) {
+      return false;
+    }
+    if (node.questionDotToken !== undefined) return true;
+  }
 }
 
 /** Whether the token is the `<` that getChildren makes of the `</` opening a JSX closing tag. */
@@ -501,6 +643,32 @@ function switchSlots(token: ts.Node): { fallthroughSlot: boolean; noDefaultSlot:
       (node !== parent || token.kind !== ts.SyntaxKind.CaseKeyword);
   }
   return { fallthroughSlot, noDefaultSlot };
+}
+
+/**
+ * The place the comment stands in where oxfmt takes comments out of the code
+ * (see HoistSite). `token` is the token after the comment: the `in`, `of` or
+ * `=` of the place, or one that what follows it opens with, so the place is
+ * the first loop, or element with a default, around the token.
+ */
+function hoistSiteAround(sourceFile: ts.SourceFile, token: ts.Node, comment: Range): HoistSite | undefined {
+  for (let node = token.parent; !ts.isSourceFile(node); node = node.parent) {
+    // What `in`, `of` or `=` follows, what follows it, and where oxfmt starts to read the comments.
+    let sides: [left: ts.Node, right: ts.Expression, start: number | undefined];
+    if (ts.isForInStatement(node) || ts.isForOfStatement(node)) {
+      sides = [node.initializer, node.expression, node.getStart(sourceFile)];
+    } else if ((ts.isBindingElement(node) || ts.isParameter(node)) && node.initializer !== undefined) {
+      const type = ts.isParameter(node) ? node.type : undefined;
+      const optional = ts.isParameter(node) ? node.questionToken : undefined;
+      sides = [type ?? optional ?? node.name, node.initializer, undefined];
+    } else {
+      continue;
+    }
+    const [left, right, start] = sides;
+    if (comment.start < left.end || comment.end > unparenthesized(right).getStart(sourceFile)) return undefined;
+    return start === undefined ? { start: left.end } : { start, leftEnd: left.end };
+  }
+  return undefined;
 }
 
 /**
