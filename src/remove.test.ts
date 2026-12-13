@@ -1684,6 +1684,26 @@ describe("removeComments between the imports and the code after them", () => {
     expect(removeComments(`${bare}\n// note\n;@d export class C {}\n`).code).toBe(`${bare}\n\n;@d export class C {}\n`);
   });
 
+  it("leaves an empty line in front of a `;` that ends a statement nested in the one holding the require", () => {
+    // The rule takes the last token of the whole statement, whichever
+    // statement in it the `;` ends. Checked against eslint-plugin-import-x
+    // 4.20.1.
+    expect(removeComments(`if (c) require("x")\n// note\n;[1].forEach(f)\n`).code).toBe(
+      `if (c) require("x")\n\n;[1].forEach(f)\n`,
+    );
+    expect(removeComments(`l: require("x") // why\n/* note */\n;(function () {})()\n`).code).toBe(
+      `l: require("x")\n\n;(function () {})()\n`,
+    );
+  });
+
+  it("removes the comments after a require that no `;` ends", () => {
+    expect(removeComments(`const x = require("x") // why\nf(x) // note\n`).code).toBe(`const x = require("x")\nf(x)\n`);
+    expect(removeComments(`require("x")\n// note\nf()\n`).code).toBe(`require("x")\n\nf()\n`);
+    expect(removeComments(`let { a, b } = require("x")\n\n// note\nfunction f() {}\n`).code).toBe(
+      `let { a, b } = require("x")\n\nfunction f() {}\n`,
+    );
+  });
+
   it("leaves none in front of a `;` the rule gives to the import", () => {
     const bare = 'import { a } from "./a"';
 

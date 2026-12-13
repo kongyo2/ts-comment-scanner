@@ -162,20 +162,21 @@ export function importGroupGaps(
 /**
  * The `;` that ends the statement in front of the one the linters measure,
  * with what eslint-plugin-import-x reads around it (see Semicolon), if the
- * statement ends in one that a token precedes.
+ * statement's last token is one — its own, or that of a statement nested in
+ * it, as in `if (a) require("b")` with the `;` on a line further down.
  */
 function semicolonBefore(
   before: ts.Statement,
   statement: ts.Statement,
   sourceFile: ts.SourceFile,
 ): Semicolon | undefined {
-  // An import, and a statement that holds a require, has a token in front of its `;`.
-  const [inFront, last] = before.getChildren(sourceFile).slice(-2) as [ts.Node, ts.Node];
-  if (last.kind !== ts.SyntaxKind.SemicolonToken) return undefined;
+  const last = before.getLastToken(sourceFile);
+  if (last?.kind !== ts.SyntaxKind.SemicolonToken) return undefined;
   const exportKeyword = ts.isClassDeclaration(statement)
     ? statement.modifiers?.find((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword)
     : undefined;
-  return { lead: inFront.end, at: last.getStart(sourceFile), next: (exportKeyword ?? statement).getStart(sourceFile) };
+  // A token's leading trivia starts where the token in front of it ends.
+  return { lead: last.pos, at: last.getStart(sourceFile), next: (exportKeyword ?? statement).getStart(sourceFile) };
 }
 
 /** Records that the tool reads the gap in front of the statement. */

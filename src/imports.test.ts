@@ -174,6 +174,30 @@ describe("the gaps the newline-after-import rules read", () => {
     expect(gaps(`${bare} /* why\n */\n;[a].forEach(f);\n`)).toEqual([["", []]]);
   });
 
+  it("takes the `;` that ends a statement nested in the one holding the require", () => {
+    // The rule reads the last token of the whole statement, so the `;` that
+    // ends the call an `if`, a loop or a label holds is the one it leaves to
+    // the next statement. Checked against eslint-plugin-import-x 4.20.1.
+    for (const head of ["if (c) ", "for (;;) ", "l: ", "if (c) f(); else "]) {
+      expect(gaps(`${head}require("x")\n\n;[1].forEach(f);\n`)).toEqual([["", ["import-x"]]]);
+      expect(gaps(`${head}require("x")\n// note\n;[1].forEach(f);\n`)).toEqual([["", ["import-x"]]]);
+      expect(gaps(`${head}require("x")\n;[1].forEach(f);\n`)).toEqual([["", []]]);
+    }
+  });
+
+  it("reads a statement that no `;` ends from its end", () => {
+    // A statement that is one node, as a call or a declaration without a `;`
+    // is, has no token of its own to end in.
+    expect(gaps(`require("x")\n// note\nf();\n`)).toEqual([
+      ["\n// note\n", ["eslint", "import-x-4.18", "import-x", "oxlint"]],
+    ]);
+    expect(gaps(`const x = require("x")\nf(x)\n`)).toEqual([["\n", []]]);
+    expect(gaps(`if (c) require("x")\n\nf()\n`)).toEqual([["\n\n", ["eslint", "import-x-4.18", "import-x", "oxlint"]]]);
+    expect(gaps(`class A { static x = require("x") }\n// note\nf();\n`)).toEqual([
+      ["\n// note\n", ["eslint", "import-x-4.18", "import-x", "oxlint"]],
+    ]);
+  });
+
   it("measures from the `;` where it does not open the next statement's line", () => {
     const bare = 'import { a } from "./a"';
 
